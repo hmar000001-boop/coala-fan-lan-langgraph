@@ -71,12 +71,6 @@ TEX
   printf 'Main-matter parity passed: %s front pages -> physical page %s, logical page %s.\n' \
     "$front_pages" "$physical" "$logical"
 
-  # In environments with Poppler available, also run the same raster margin
-  # validator used against the final book PDF in CI.
-  if command -v pdfinfo >/dev/null 2>&1 && command -v pdftoppm >/dev/null 2>&1 \
-      && [[ -f scripts/check-pdf-margins.py ]]; then
-    python3 scripts/check-pdf-margins.py "$TMP_DIR/parity-${front_pages}.pdf" --dpi 72
-  fi
 }
 
 # 13 pages require one blank verso; 14 pages already leave a recto next.

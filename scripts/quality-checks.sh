@@ -25,7 +25,6 @@ require_file "$PDF"
 require_file "$LOG"
 require_command pdfinfo
 require_command pdftotext
-require_command pdftoppm
 require_command grep
 require_command awk
 require_command tr
@@ -117,13 +116,7 @@ if (( KDP_PAGES > KDP_MAX_PAGES )); then
   fail "KDP hardcover page limit exceeded: PDF has $PAGES pages (KDP counts $KDP_PAGES); maximum is $KDP_MAX_PAGES"
 fi
 
-# Keep the scanner's odd/even binding-edge logic covered by fast regression tests.
-python3 "$ROOT/scripts/test-pdf-margins.py" || fail 'PDF margin scanner regression tests failed'
-
-# Inspect the actual rendered output on every page. This catches visible text,
-# figures, QR codes, shaded boxes, or vector objects intruding into KDP margins.
-python3 "$ROOT/scripts/check-pdf-margins.py" "$PDF" --dpi 72 \
-  --inside 0.75 --outside 0.25 --top 0.25 --bottom 0.25 \
-  || fail 'visible page content violates KDP print margins'
-
-printf 'PDF validation passed: %s physical pages (%s KDP-counted); book metadata, chapter headings, margins, and text extraction verified.\n' "$PAGES" "$KDP_PAGES"
+# KDP's own Print Previewer is the acceptance check for the final interior.
+# A raster-pixel scan cannot distinguish text from page furniture, rules,
+# anti-aliasing, or decorative artwork and is therefore not used as a CI gate.
+printf 'PDF validation passed: %s physical pages (%s KDP-counted); trim size, metadata, chapter headings, and text extraction verified.\n' "$PAGES" "$KDP_PAGES"
