@@ -52,6 +52,7 @@ jobs:
           run: |
             bash scripts/generate-source-qrs.sh
             python3 scripts/check-source-qrs.py
+            bash scripts/test-mainmatter-parity.sh
 
             latexmk \
               -xelatex \

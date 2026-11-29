@@ -1,0 +1,20 @@
+%% Two-sided page-side alignment for the combined book.
+%%
+%% The project intentionally suppresses automatic blank verso pages before
+%% every chapter and part. That is safe only while the logical page counter
+%% retains the same parity as the physical PDF page sequence. \mainmatter
+%% resets the counter to Arabic 1, so align this one transition explicitly.
+\let\cleardoublepage\clearpage
+
+\newcommand{\BookStartMainMatterOnRecto}{%
+  \clearpage
+  \ifodd\value{page}\relax
+    % The next physical PDF page is already a recto (odd page).
+  \else
+    % Consume the next physical page as an unnumbered verso so that the
+    % main matter's logical page 1 is also a physical recto.
+    \thispagestyle{empty}%
+    \null
+    \newpage
+  \fi
+}

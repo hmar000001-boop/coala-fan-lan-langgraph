@@ -1,6 +1,6 @@
-status,path,change
-Modified,.github/workflows/build-book.yml,"Install pdftoppm with Poppler validation tools"
-Modified,Tex/preamble.tex,"Increase mirrored inside margin from 0.90in to 1.00in"
-Modified,scripts/quality-checks.sh,"Run margin scanner regression tests and full-PDF all-page margin validation"
-Added,scripts/check-pdf-margins.py,"Raster scan every PDF page for visible-content intrusions into KDP margin minimums"
-Added,scripts/test-pdf-margins.py,"Regression test odd/even inside edges and outside/top/bottom margin checks"
+status,path,description
+Modified,Tex/main.tex,Align main-matter start to physical recto before page counter reset
+Modified,Tex/preamble.tex,Load recto alignment helper while retaining 1.00-inch inside margin
+Added,Tex/recto-alignment.tex,Conditional blank-verso helper preserving no-blank-between-chapters behavior
+Added,scripts/test-mainmatter-parity.sh,Two-sided XeLaTeX parity regression test with optional raster margin scan
+Modified,.github/workflows/build-book.yml,Run parity regression test before full manuscript compilation
