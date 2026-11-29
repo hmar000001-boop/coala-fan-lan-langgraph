@@ -1,9 +1,4 @@
-status,path,change
-MODIFIED,.github/workflows/build-book.yml,Stop requiring pdftoppm; retain pdfinfo and pdftotext for existing PDF checks
-MODIFIED,scripts/quality-checks.sh,Remove non-authoritative raster margin scan and its blocking test; retain all unrelated quality gates
-MODIFIED,scripts/test-mainmatter-parity.sh,Retain physical recto parity test and remove optional raster-scanner invocation
-DELETED,scripts/check-pdf-margins.py,Remove raster-pixel checker that cannot distinguish content from page furniture or decorative marks
-DELETED,scripts/test-pdf-margins.py,Remove tests of the retired raster-pixel checker
-ADDED,DELETE_THESE_FILES.txt,Explicit deletion list for overlay workflows
-ADDED,KDP_MARGIN_SCANNER_REMOVAL.patch,Incremental patch against source state after KDP_GUTTER_PARITY_FIX_CHANGESET
-ADDED,KDP_MARGIN_SCANNER_REMOVAL_README.md,Explains rationale, scope, application, and validation limits
+Status,Path,Reason
+Modified,Tex/part3/chapter19/chapter.tex,Allow a line break inside the long SupplierProductCapability inline identifier
+Modified,Tex/appendices/appendix-b-build-and-configuration.tex,Separate method names from the long DurableCognitiveApplicationHost identifier
+Modified,Tex/shared-macros.tex,Allow long numeric URL segments to wrap in the bibliography while preserving the full URLs

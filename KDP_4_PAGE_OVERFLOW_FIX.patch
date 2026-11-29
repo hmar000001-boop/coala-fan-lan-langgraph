@@ -1,0 +1,42 @@
+diff --git a/Tex/appendices/appendix-b-build-and-configuration.tex b/Tex/appendices/appendix-b-build-and-configuration.tex
+index d11efa6..ac03f22 100644
+--- a/Tex/appendices/appendix-b-build-and-configuration.tex
++++ b/Tex/appendices/appendix-b-build-and-configuration.tex
+@@ -78,7 +78,7 @@ From the repository root, after building the reactor, the configured smoke entry
+ 
+ The first command builds and installs the reactor modules into the local Maven repository. The second invokes the app module's configured main class. It is an illustrative local path; a reader should first use the Java and Maven versions required by the project and should inspect the output rather than interpreting a successful smoke run as a full application acceptance test.
+ 
+-It is important not to mistake this smoke entry point for the complete durable cognitive-cycle application. It exercises the intake graph only. The durable application host is assembled through \texttt{DurableCognitiveApplicationHost.open} or \texttt{assemble}, and requires an application-supplied \texttt{Ports} configuration for the domain, lifecycle, authority, planning, perception, simulated world, and policy collaborators. The supplied repository does not turn the intake smoke main class into a universal launcher for a live supply-chain service.
++It is important not to mistake this smoke entry point for the complete durable cognitive-cycle application. It exercises the intake graph only. The durable application host is assembled through either the \texttt{open} or \texttt{assemble} method on \texttt{DurableCognitiveApplicationHost}. It requires an application-supplied \texttt{Ports} configuration for the domain, lifecycle, authority, planning, perception, simulated world, and policy collaborators. The supplied repository does not turn the intake smoke main class into a universal launcher for a live supply-chain service.
+ 
+ \section{Configuration and operational caution}
+ 
+diff --git a/Tex/part3/chapter19/chapter.tex b/Tex/part3/chapter19/chapter.tex
+index e9fa9ed..78f6390 100644
+--- a/Tex/part3/chapter19/chapter.tex
++++ b/Tex/part3/chapter19/chapter.tex
+@@ -54,7 +54,7 @@ The Java source groups the domain by business concept rather than placing every
+ 
+ \begin{description}
+   \item[Catalog.] \texttt{Product} identifies a stockable or purchasable product. \texttt{ProductSubstitution} records a time-bounded approval to use one product in place of another, including the required quantity ratio and status.
+-  \item[Supplier.] \texttt{Supplier} holds supplier identity, status, version, and product-specific capabilities. A \texttt{SupplierProductCapability} includes a product, capacity, lead time, and a quality-qualification flag.
++  \item[Supplier.] \texttt{Supplier} holds supplier identity, status, version, and product-specific capabilities. A \texttt{SupplierProduct}\allowbreak\texttt{Capability} includes a product, capacity, lead time, and a quality-qualification flag.
+   \item[Orders.] \texttt{CustomerOrder} groups order lines, priority, status, and due time. Each \texttt{OrderLine} identifies the required product and the requested and fulfilled quantities.
+   \item[Inventory.] \texttt{InventoryLocation}, \texttt{InventoryLot}, and \texttt{InventoryReservation} represent where stock is held, the state of a lot, and quantities committed to fulfill an order.
+   \item[Procurement.] \texttt{PurchaseOrder} and \texttt{PurchaseOrderLine} record a supplier commitment, its status, quantities, and modeled unit cost.
+diff --git a/Tex/shared-macros.tex b/Tex/shared-macros.tex
+index b7e71a7..4228724 100644
+--- a/Tex/shared-macros.tex
++++ b/Tex/shared-macros.tex
+@@ -11,6 +11,11 @@
+ ]{biblatex}
+ \addbibresource{Tex/bibliography/references.bib}
+ 
++% Let long numeric URL segments (notably full Git commit hashes) wrap when
++% needed instead of allowing the final characters to overflow the page edge.
++% The complete URL remains visible and clickable in the bibliography.
++\setcounter{biburlnumpenalty}{5000}
++
+ % Paper labels remain explicit and are not interchangeable.
+ \newcommand{\CoALACite}[1]{\footnote{\textsc{[CoALA]} See Sumers et al., \emph{Cognitive Architectures for Language Agents}, #1.}}
+ \newcommand{\FanLanCite}[1]{\footnote{\textsc{[Fan \& Lan]} See Fan and Lan, \emph{From Cognitive Architectures to Language Agents}, #1.}}
