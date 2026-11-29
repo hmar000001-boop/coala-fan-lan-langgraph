@@ -1,17 +1,6 @@
-status,path,reason,sha256
-Modified,Tex/appendices/content.tex,Corrected review finding(s); retained prior approved content and changes.,ae4558411785a8e449ca29cd6d3850909b7eaa3cbd00edcfa8beb05f9b31d8b6
-Modified,Tex/diagrams/source/part2/chapter15/b4-intention-lifecycle.mmd,Corrected review finding(s); retained prior approved content and changes.,9c27e5d05439280f4b069e2768a622e5e6ab4c3e5d26b96aaaabf3f93ca134cb
-Modified,Tex/part0/content.tex,Corrected review finding(s); retained prior approved content and changes.,7b3f487f0964ba13513b984975140b59b8ebb21af2f270245ab4948dc07e3e02
-Modified,Tex/part2/chapter10/chapter.tex,Corrected review finding(s); retained prior approved content and changes.,368b99068cdf32a4e2c564a09ecb3494be460813b856dd0451b891e9681e8340
-Modified,Tex/part2/chapter11/chapter.tex,Corrected review finding(s); retained prior approved content and changes.,d23c054678e9382d48d1c29c7419f4d5e8dd07b42f755d6b0644f6a5e2960aa2
-Modified,Tex/part2/chapter13/chapter.tex,Corrected review finding(s); retained prior approved content and changes.,ea7e625c347daa0eaccc91613f98f4dd1f5bdf8e5f59b3d4be29abf34b80468a
-Modified,Tex/part2/chapter14/chapter.tex,Corrected review finding(s); retained prior approved content and changes.,191859b7299e4236785dacffe1836b2d7461332ce2534eb3dc2854a8b64ac0a7
-Modified,Tex/part2/chapter15/chapter.tex,Corrected review finding(s); retained prior approved content and changes.,c326f3e4407d70fd236100608597b5abea9a27a60f7b26af8ae0bdcfa9274f66
-Modified,Tex/part2/chapter16/chapter.tex,Corrected review finding(s); retained prior approved content and changes.,1760c601456f35bfc5829e02ae5016daa3e1c6612c673f982ae29cc50464ed4a
-Modified,Tex/part2/chapter17/chapter.tex,Corrected review finding(s); retained prior approved content and changes.,929ee4ed137b0afcba670328d088a375aa33871597e6b61feaef8501ce4fda2f
-Modified,Tex/part2/chapter18/chapter.tex,Corrected review finding(s); retained prior approved content and changes.,6b7637a12f0392cf13ac84f27d8a98ddb1e317a886c07d2bb51341ca82c751bb
-Deleted,Tex/part0/frontmatter/dedication.tex,Unfilled dedication placeholder only; no author-written content.,
-Added,CHANGELOG_REVIEW_FIXES.md,Detailed file-by-file account of the changes.,4ec5868dd95578c2ef0ad8a322544ff97686180daedd7141f60de35bb775ddba
-Added,REVIEW_FINDINGS_DISPOSITION.md,Correct/Partial/Error classification and rationale for every finding.,2935d94cbe91a7dac937d79800cd50fee144b87f49f62bd952f55ddd4949e47e
-Added,README_CHANGESET.md,Application instructions and package scope.,cb70d6102f9209e9e7657276e1bce7989912d6fc9450f06a839c977d55cb9b17
-Added,CHANGE_MANIFEST.csv,Self-manifest; hash omitted to avoid recursive hashing.,
+status,path,change
+Modified,.github/workflows/build-book.yml,"Install pdftoppm with Poppler validation tools"
+Modified,Tex/preamble.tex,"Increase mirrored inside margin from 0.90in to 1.00in"
+Modified,scripts/quality-checks.sh,"Run margin scanner regression tests and full-PDF all-page margin validation"
+Added,scripts/check-pdf-margins.py,"Raster scan every PDF page for visible-content intrusions into KDP margin minimums"
+Added,scripts/test-pdf-margins.py,"Regression test odd/even inside edges and outside/top/bottom margin checks"
