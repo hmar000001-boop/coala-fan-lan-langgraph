@@ -11,6 +11,9 @@
 ]{biblatex}
 \addbibresource{Tex/bibliography/references.bib}
 
+% Permit line breaks inside long numeric Git commit URLs in the printed bibliography.
+\setcounter{biburlnumpenalty}{100}
+
 % Paper labels remain explicit and are not interchangeable.
 \newcommand{\CoALACite}[1]{\footnote{\textsc{[CoALA]} See Sumers et al., \emph{Cognitive Architectures for Language Agents}, #1.}}
 \newcommand{\FanLanCite}[1]{\footnote{\textsc{[Fan \& Lan]} See Fan and Lan, \emph{From Cognitive Architectures to Language Agents}, #1.}}

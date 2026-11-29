@@ -78,7 +78,7 @@ From the repository root, after building the reactor, the configured smoke entry
 
 The first command builds and installs the reactor modules into the local Maven repository. The second invokes the app module's configured main class. It is an illustrative local path; a reader should first use the Java and Maven versions required by the project and should inspect the output rather than interpreting a successful smoke run as a full application acceptance test.
 
-It is important not to mistake this smoke entry point for the complete durable cognitive-cycle application. It exercises the intake graph only. The durable application host is assembled through \texttt{DurableCognitiveApplicationHost.open} or \texttt{assemble}, and requires an application-supplied \texttt{Ports} configuration for the domain, lifecycle, authority, planning, perception, simulated world, and policy collaborators. The supplied repository does not turn the intake smoke main class into a universal launcher for a live supply-chain service.
+It is important not to mistake this smoke entry point for the complete durable cognitive-cycle application. It exercises the intake graph only. The durable application host is assembled by calling \texttt{open} or \texttt{assemble} on the \texttt{DurableCognitiveApplication\allowbreak Host} class. The host requires an application-supplied \texttt{Ports} configuration for the domain, lifecycle, authority, planning, perception, simulated world, and policy collaborators. The supplied repository does not turn the intake smoke main class into a universal launcher for a live supply-chain service.
 
 \section{Configuration and operational caution}
 

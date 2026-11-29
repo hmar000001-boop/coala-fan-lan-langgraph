@@ -54,7 +54,7 @@ The Java source groups the domain by business concept rather than placing every 
 
 \begin{description}
   \item[Catalog.] \texttt{Product} identifies a stockable or purchasable product. \texttt{ProductSubstitution} records a time-bounded approval to use one product in place of another, including the required quantity ratio and status.
-  \item[Supplier.] \texttt{Supplier} holds supplier identity, status, version, and product-specific capabilities. A \texttt{SupplierProductCapability} includes a product, capacity, lead time, and a quality-qualification flag.
+  \item[Supplier.] \texttt{Supplier} holds supplier identity, status, version, and product-specific capabilities. A \texttt{SupplierProduct\allowbreak Capability} includes a product, capacity, lead time, and a quality-qualification flag.
   \item[Orders.] \texttt{CustomerOrder} groups order lines, priority, status, and due time. Each \texttt{OrderLine} identifies the required product and the requested and fulfilled quantities.
   \item[Inventory.] \texttt{InventoryLocation}, \texttt{InventoryLot}, and \texttt{InventoryReservation} represent where stock is held, the state of a lot, and quantities committed to fulfill an order.
   \item[Procurement.] \texttt{PurchaseOrder} and \texttt{PurchaseOrderLine} record a supplier commitment, its status, quantities, and modeled unit cost.
