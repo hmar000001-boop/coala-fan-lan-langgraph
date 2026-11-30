@@ -12,14 +12,16 @@ rm -f "$EPUB" "$JOB.epub" "$JOB.bcf" "$JOB.bbl" "$JOB.run.xml" "$JOB.idx" "$JOB.
 rm -rf "$JOB-epub3" "$JOB-epub" "$JOB"-*.4ct "$JOB"-*.4tc
 
 run_tex4ebook() {
-  tex4ebook -x -f epub3 -c Tex/epub/epub.cfg -j "$JOB" "$@" Tex/main.tex
+  # Tidy is installed in the Debian TeX Live container and is used to clean
+  # the generated XHTML before EPUB3 packaging.
+  tex4ebook -t -x -f epub3 -c Tex/epub/epub.cfg -j "$JOB" "$@" Tex/main.tex
 }
 
 {
   echo "TeX4ebook version:"
   tex4ebook --version
   echo "Starting draft pass to create bibliography/glossary control files."
-  tex4ebook -m draft -x -f epub3 -c Tex/epub/epub.cfg -j "$JOB" Tex/main.tex
+  tex4ebook -t -m draft -x -f epub3 -c Tex/epub/epub.cfg -j "$JOB" Tex/main.tex
 
   if [[ -s "$JOB.bcf" ]]; then
     biber "$JOB"

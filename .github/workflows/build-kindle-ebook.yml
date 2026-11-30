@@ -52,12 +52,26 @@ jobs:
         run: bash scripts/check-diagrams.sh
 
       - name: Generate source QR graphics and build EPUB 3
-        uses: xu-cheng/texlive-action@f886de8159e5952a131848a5fa9c3196a2132b5d # v2
+        # Debian is intentional: the TeX Live container must also provide the
+        # system ZIP packager and HTML Tidy used by TeX4ebook.
+        uses: xu-cheng/texlive-action@22c04326a5d855880f9d39bb955138bf11c6df80 # v3
         with:
+          os: debian
+          texlive_version: '2026'
           scheme: full
           run: |
-            # The QR source files are compiled with XeLaTeX. Run this inside
-            # the TeX Live action, not on the bare ubuntu-latest runner.
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -y
+            apt-get install -y --no-install-recommends zip tidy python3
+
+            # Fail before conversion if the complete eBook toolchain is absent.
+            for command in xelatex tex4ebook biber makeglossaries makeindex zip tidy python3; do
+              command -v "$command" >/dev/null || {
+                echo "Required Kindle EPUB build command is missing: $command" >&2
+                exit 1
+              }
+            done
+
             bash scripts/generate-source-qrs.sh
             bash scripts/build-kindle-epub.sh
             python3 scripts/validate-kindle-epub.py Tex/Output/reliable-ai-agents.epub
