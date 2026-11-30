@@ -77,34 +77,68 @@ jobs:
             bash scripts/build-kindle-epub.sh
             python3 scripts/validate-kindle-epub.py Tex/Output/reliable-ai-agents.epub
 
-      - name: Install Java for EPUBCheck
-        if: always() && hashFiles('Tex/Output/reliable-ai-agents.epub') != ''
+      - name: Normalize EPUB outputs and detect artifact
+        id: epub_output
+        # The TeX Live action builds inside Docker. Detect the mounted output
+        # from the host runner instead of relying on a container-side
+        # GITHUB_OUTPUT path or hashFiles() in step conditions.
+        if: always()
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends default-jre-headless unzip
-          java -version
+          set -euo pipefail
+
+          if [[ -d Tex/Output ]]; then
+            sudo chmod -R a+rX Tex/Output
+          fi
+
+          while IFS= read -r -d '' file; do
+            sudo chmod a+r "$file"
+          done < <(
+            find . -maxdepth 1 -type f \
+              -name 'reliable-ai-agents-ebook*' -print0
+          )
+
+          if [[ -s Tex/Output/reliable-ai-agents.epub ]]; then
+            echo "epub_present=true" >> "$GITHUB_OUTPUT"
+            echo "EPUB artifact detected."
+          else
+            echo "epub_present=false" >> "$GITHUB_OUTPUT"
+            echo "EPUB artifact was not generated."
+          fi
+
+      - name: Set up Java 21 for EPUBCheck
+        id: install_epubcheck_java
+        if: always() && steps.epub_output.outputs.epub_present == 'true'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
 
       - name: Validate EPUB 3 conformance with W3C EPUBCheck 5.4.0
-        if: always() && hashFiles('Tex/Output/reliable-ai-agents.epub') != ''
+        if: always() && steps.epub_output.outputs.epub_present == 'true' && steps.install_epubcheck_java.outcome == 'success'
         run: |
+          set -euo pipefail
+          java -version
           curl --fail --location --retry 3 \
             https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip \
             --output /tmp/epubcheck.zip
           mkdir -p /tmp/epubcheck
           unzip -q /tmp/epubcheck.zip -d /tmp/epubcheck
           JAR="$(find /tmp/epubcheck -type f -name 'epubcheck.jar' -print -quit)"
-          test -n "$JAR"
+          test -n "$JAR" || {
+            echo "EPUBCheck archive did not contain epubcheck.jar." >&2
+            exit 1
+          }
           java -jar "$JAR" Tex/Output/reliable-ai-agents.epub
 
       - name: Upload EPUB artifact for Kindle Previewer review
-        if: always()
+        if: always() && steps.epub_output.outputs.epub_present == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kindle-epub3-${{ github.run_id }}
           path: |
             Tex/Output/reliable-ai-agents.epub
             Tex/Output/ebook-build.log
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
       - name: Upload generated EPUB source files for diagnostics
