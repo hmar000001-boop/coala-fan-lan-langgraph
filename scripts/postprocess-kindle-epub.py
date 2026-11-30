@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Repair TeX4ht cross-split footnotes in a generated EPUB without changing text.
+"""Normalize TeX4ht EPUB output without changing the book's text.
 
-TeX4ht can emit a final footnote from one chapter in the next split XHTML file.
-The noteref remains local (href="#id"), so EPUBCheck correctly reports an
-unresolved fragment. This post-processor relocates the existing footnote aside
-into each XHTML document that references it. It does not rewrite or renumber
-footnote text, anchors, or reference links.
+TeX4ht can wrap table floats in a generic ``figure`` element that EPUBCheck
+rejects, and can flush a chapter's final footnote into the next split XHTML
+file. This post-processor converts only table-float wrappers to flow-content
+``div`` elements and relocates existing footnote asides to their noteref pages.
+It does not rewrite or renumber table content, footnote text, anchors, or links.
 """
 from __future__ import annotations
 
@@ -102,6 +102,48 @@ def is_footnote(element: ET.Element) -> bool:
     )
 
 
+def normalize_table_float_wrappers(
+    trees: dict[str, ET.ElementTree],
+) -> tuple[set[str], int]:
+    """Replace TeX4ht figure wrappers around table floats with valid flow divs.
+
+    TeX4ht's HTML5 profile emits ``<figure class="float"><figcaption>...``
+    for LaTeX ``table`` floats. EPUBCheck's EPUB XHTML content model rejects a
+    ``table`` in that figure wrapper (RSC-005), even though the source table is
+    otherwise well formed. Real figure environments remain semantic ``figure``
+    elements; only wrappers that actually contain an XHTML table are changed.
+    """
+    modified: set[str] = set()
+    converted = 0
+    for document_path, tree in trees.items():
+        for wrapper in tree.getroot().iter():
+            if wrapper.tag != qname(XHTML_NS, "figure"):
+                continue
+            classes = wrapper.attrib.get("class", "").split()
+            if "float" not in classes:
+                continue
+            if not any(child.tag == qname(XHTML_NS, "table") for child in wrapper.iter()):
+                continue
+
+            wrapper.tag = qname(XHTML_NS, "div")
+            if "table-float" not in classes:
+                classes.append("table-float")
+            wrapper.set("class", " ".join(classes))
+
+            # A figcaption is only meaningful as a child of figure. Keep its
+            # existing text, inline markup, IDs, and classes, but use a normal
+            # flow-content div now that the table float is a div container.
+            for descendant in wrapper.iter():
+                if descendant is wrapper:
+                    continue
+                if descendant.tag == qname(XHTML_NS, "figcaption"):
+                    descendant.tag = qname(XHTML_NS, "div")
+
+            modified.add(document_path)
+            converted += 1
+    return modified, converted
+
+
 def detach(tree: ET.ElementTree, element: ET.Element) -> None:
     parent = next(
         (candidate for candidate in tree.getroot().iter() if element in list(candidate)), None
@@ -155,7 +197,7 @@ def serialize_document(tree: ET.ElementTree, original: bytes) -> bytes:
     return payload + b"\n"
 
 
-def relocate_cross_split_footnotes(epub_path: Path) -> int:
+def postprocess_epub(epub_path: Path) -> int:
     with zipfile.ZipFile(epub_path, "r") as source:
         names = source.namelist()
         xhtml_paths = package_xhtml_paths(source)
@@ -165,6 +207,7 @@ def relocate_cross_split_footnotes(epub_path: Path) -> int:
         originals = {name: source.read(name) for name in xhtml_paths}
         trees = {name: parse_document(data, name) for name, data in originals.items()}
         ids_by_doc = {name: element_ids(tree) for name, tree in trees.items()}
+        modified_docs, normalized_table_floats = normalize_table_float_wrappers(trees)
 
         # target id -> destination XHTML documents, preserving first-reference
         # order. A single note can safely be copied when multiple XHTML docs
@@ -195,7 +238,6 @@ def relocate_cross_split_footnotes(epub_path: Path) -> int:
                 # EPUBCheck to report; this script must not invent footnote text.
 
         moves = 0
-        modified_docs: set[str] = set()
         for fragment, target_docs in destinations.items():
             source_docs = [
                 path for path, identifiers in ids_by_doc.items() if fragment in identifiers
@@ -243,8 +285,8 @@ def relocate_cross_split_footnotes(epub_path: Path) -> int:
                 ids_by_doc[destination_path][fragment] = note_copy
                 modified_docs.add(destination_path)
 
-        if not moves:
-            print("No cross-split EPUB footnotes required relocation.")
+        if not moves and not normalized_table_floats:
+            print("No cross-split footnotes or table-float wrappers required repair.")
             return 0
 
         # Rebuild atomically. Preserve ZIP member order, compression method,
@@ -274,9 +316,15 @@ def relocate_cross_split_footnotes(epub_path: Path) -> int:
             if temporary_path.exists():
                 temporary_path.unlink()
 
-    print(
-        f"Relocated {moves} cross-split footnote(s) into their referring XHTML document(s)."
-    )
+    if moves:
+        print(
+            f"Relocated {moves} cross-split footnote(s) into their referring XHTML document(s)."
+        )
+    if normalized_table_floats:
+        print(
+            f"Normalized {normalized_table_floats} TeX4ht table-float wrapper(s) "
+            "to EPUB-safe div containers."
+        )
     return moves
 
 
@@ -287,7 +335,7 @@ def main() -> int:
     epub_path = Path(sys.argv[1])
     if not epub_path.is_file():
         raise SystemExit(f"EPUB does not exist: {epub_path}")
-    relocate_cross_split_footnotes(epub_path)
+    postprocess_epub(epub_path)
     return 0
 
 

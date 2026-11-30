@@ -109,7 +109,9 @@ def main() -> int:
 
             title = document.find(f".//{{{XHTML_NS}}}head/{{{XHTML_NS}}}title")
             if title is None or not (title.text or "").strip():
-                raise SystemExit(f"EPUB XHTML document has an empty or missing title: {document_path}")
+                raise SystemExit(
+                    f"EPUB XHTML document has an empty or missing title: {document_path}"
+                )
 
             identifiers: set[str] = set()
             parent_map = {
@@ -134,12 +136,19 @@ def main() -> int:
                 if element.tag == f"{{{XHTML_NS}}}table":
                     ancestor = parent_map.get(element)
                     # Check all ancestors, rather than only the immediate
-                    # parent, because nested div/figure wrappers are valid.
+                    # parent. TeX4ht's generic figure.float wrapper is not a
+                    # valid EPUB container for table floats; the postprocessor
+                    # must normalize it to a div before this validation pass.
                     current = ancestor
                     while current is not None:
                         if current.tag == f"{{{XHTML_NS}}}p":
                             raise SystemExit(
                                 f"XHTML table is nested inside a paragraph in {document_path}"
+                            )
+                        if current.tag == f"{{{XHTML_NS}}}figure":
+                            raise SystemExit(
+                                f"XHTML table is nested inside a figure in {document_path}; "
+                                "normalize TeX4ht table-float wrappers to div containers"
                             )
                         current = parent_map.get(current)
             ids_by_document[document_path] = identifiers
