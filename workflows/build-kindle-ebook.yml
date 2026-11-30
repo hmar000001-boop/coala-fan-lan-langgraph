@@ -63,10 +63,10 @@ jobs:
           run: |
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -y
-            apt-get install -y --no-install-recommends zip tidy python3
+            apt-get install -y --no-install-recommends zip tidy python3 librsvg2-bin
 
             # Fail before conversion if the complete eBook toolchain is absent.
-            for command in xelatex tex4ebook biber makeglossaries makeindex zip tidy python3; do
+            for command in xelatex tex4ebook biber makeglossaries makeindex zip tidy python3 rsvg-convert; do
               command -v "$command" >/dev/null || {
                 echo "Required Kindle EPUB build command is missing: $command" >&2
                 exit 1

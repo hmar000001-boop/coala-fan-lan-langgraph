@@ -78,6 +78,26 @@ def main() -> int:
             raise SystemExit(
                 f"Expected a multi-chapter EPUB; found only {len(xhtml)} XHTML/HTML documents"
             )
+        if len(xhtml) >= 300:
+            raise SystemExit(
+                f"KDP allows fewer than 300 HTML files; this EPUB contains {len(xhtml)}"
+            )
+        oversized_xhtml = [
+            (name, archive.getinfo(name).file_size)
+            for name in xhtml
+            if archive.getinfo(name).file_size >= 30 * 1024 * 1024
+        ]
+        if oversized_xhtml:
+            raise SystemExit(
+                "KDP requires each HTML file to be smaller than 30 MB: "
+                f"{oversized_xhtml[:5]}"
+            )
+        svg_members = [name for name in names if name.lower().endswith(".svg")]
+        if svg_members:
+            raise SystemExit(
+                "KDP compatibility check found SVG assets; rasterize them to PNG: "
+                f"{svg_members[:10]}"
+            )
 
         # EPUB 3 identifies its navigation document by the manifest item's
         # properties="nav" token. Its filename is implementation-defined.
@@ -119,6 +139,46 @@ def main() -> int:
                 for parent in document.iter()
                 for child in list(parent)
             }
+            for image in document.iter(f"{{{XHTML_NS}}}img"):
+                source = image.attrib.get("src", "")
+                if not source:
+                    raise SystemExit(f"EPUB image has no src attribute: {document_path}")
+                if "alt" not in image.attrib:
+                    raise SystemExit(
+                        f"EPUB image has no alt attribute (use alt=\"\" for decorative images): "
+                        f"{document_path}: {source}"
+                    )
+                parsed_source = urllib.parse.urlsplit(source)
+                if parsed_source.scheme or parsed_source.netloc:
+                    raise SystemExit(
+                        f"External image reference is not supported in the Kindle EPUB: "
+                        f"{document_path}: {source}"
+                    )
+                if parsed_source.path.lower().endswith(".svg"):
+                    raise SystemExit(
+                        f"SVG image remains in the Kindle EPUB; convert it to PNG: "
+                        f"{document_path}: {source}"
+                    )
+                extension = posixpath.splitext(parsed_source.path.lower())[1]
+                if extension not in {".png", ".jpg", ".jpeg"}:
+                    raise SystemExit(
+                        f"Unsupported Kindle image format {extension or '<none>'}: "
+                        f"{document_path}: {source}"
+                    )
+                target_path = (
+                    document_path
+                    if not parsed_source.path
+                    else posixpath.normpath(
+                        posixpath.join(
+                            posixpath.dirname(document_path),
+                            urllib.parse.unquote(parsed_source.path),
+                        )
+                    )
+                )
+                if target_path not in names:
+                    raise SystemExit(
+                        f"Broken image reference in {document_path}: {source} -> {target_path}"
+                    )
             for element in document.iter():
                 identifier = element.attrib.get("id")
                 if identifier:
@@ -203,6 +263,54 @@ def main() -> int:
                         f"EPUB noteref target is not an epub:type=footnote aside: {document_path}: {href}"
                     )
 
+        table_count = 0
+        for document_path, document in documents.items():
+            for table in document.iter(f"{{{XHTML_NS}}}table"):
+                table_count += 1
+                rows = [element for element in table.iter(f"{{{XHTML_NS}}}tr")]
+                cells = [
+                    element
+                    for element in table.iter()
+                    if element.tag in {f"{{{XHTML_NS}}}td", f"{{{XHTML_NS}}}th"}
+                ]
+                characters = len("".join(table.itertext()))
+                # KDP's conversion-troubleshooting guidance sets a stricter
+                # hard ceiling of 5 columns and 50 rows. Count the emitted
+                # colgroup when present (TeX4ht emits one), and also inspect
+                # row cells so malformed/missing colgroups cannot hide columns.
+                colgroup_columns = max(
+                    (
+                        len([child for child in group if child.tag == f"{{{XHTML_NS}}}col"])
+                        for group in table.findall(f"{{{XHTML_NS}}}colgroup")
+                    ),
+                    default=0,
+                )
+                row_columns = max(
+                    (
+                        sum(
+                            max(1, int(cell.attrib.get("colspan", "1")))
+                            for cell in row
+                            if cell.tag in {f"{{{XHTML_NS}}}td", f"{{{XHTML_NS}}}th"}
+                        )
+                        for row in rows
+                    ),
+                    default=0,
+                )
+                columns = max(colgroup_columns, row_columns)
+                if len(rows) > 50 or columns > 5:
+                    raise SystemExit(
+                        "KDP conversion guidance limits data tables to 5 columns "
+                        "and 50 rows: "
+                        f"{document_path}: {len(rows)} rows, {columns} columns"
+                    )
+                if len(cells) > 1800 or characters > 20_000:
+                    raise SystemExit(
+                        "KDP does not support extremely large HTML tables "
+                        "(more than 1,800 cells or 20,000 characters): "
+                        f"{document_path}: {len(rows)} rows, {len(cells)} cells, "
+                        f"{characters} characters"
+                    )
+
         nav_document = documents.get(nav_path)
         if nav_document is None:
             try:
@@ -221,9 +329,12 @@ def main() -> int:
             )
 
     print(
-        f"EPUB structural smoke checks passed: {len(xhtml)} XHTML documents, "
-        f"navigation present ({nav_path}), nonempty XHTML titles, footnote references, "
-        f"figure captions, metadata, and ZIP integrity OK."
+        f"EPUB and KDP smoke checks passed: {len(xhtml)} XHTML documents "
+        f"(<300), all HTML files <30 MB, no SVG assets, "
+        f"{sum(1 for document in documents.values() for _ in document.iter(f'{{{XHTML_NS}}}img'))} "
+        f"PNG/JPEG images with alt text and valid targets, {table_count} tables within "
+        f"KDP table ceilings; navigation present ({nav_path}), footnote references, "
+        "figure captions, metadata, and ZIP integrity OK."
     )
     return 0
 

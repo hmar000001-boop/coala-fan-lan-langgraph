@@ -5,6 +5,8 @@ TeX4ht can wrap table floats in a generic ``figure`` element that EPUBCheck
 rejects, and can flush a chapter's final footnote into the next split XHTML
 file. This post-processor converts only table-float wrappers to flow-content
 ``div`` elements and relocates existing footnote asides to their noteref pages.
+It also rasterizes external TeX4ht SVG math images to high-resolution PNG for
+Kindle conversion compatibility while preserving image alt text and display size.
 It does not rewrite or renumber table content, footnote text, anchors, or links.
 """
 from __future__ import annotations
@@ -13,6 +15,8 @@ import copy
 import os
 import posixpath
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import urllib.parse
@@ -23,6 +27,8 @@ from xml.etree import ElementTree as ET
 
 XHTML_NS = "http://www.w3.org/1999/xhtml"
 EPUB_NS = "http://www.idpf.org/2007/ops"
+OPF_NS = "http://www.idpf.org/2007/opf"
+DC_NS = "http://purl.org/dc/elements/1.1/"
 CONTAINER_NS = "urn:oasis:names:tc:opendocument:xmlns:container"
 
 ET.register_namespace("", XHTML_NS)
@@ -30,6 +36,7 @@ ET.register_namespace("epub", EPUB_NS)
 ET.register_namespace("m", "http://www.w3.org/1998/Math/MathML")
 ET.register_namespace("svg", "http://www.w3.org/2000/svg")
 ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+ET.register_namespace("dc", DC_NS)
 
 
 def qname(namespace: str, local: str) -> str:
@@ -144,6 +151,232 @@ def normalize_table_float_wrappers(
     return modified, converted
 
 
+
+def package_document_path(archive: zipfile.ZipFile) -> str:
+    """Resolve the package document named by META-INF/container.xml."""
+    try:
+        container = ET.fromstring(archive.read("META-INF/container.xml"))
+    except (KeyError, ET.ParseError) as exc:
+        raise SystemExit(f"Cannot read EPUB META-INF/container.xml: {exc}") from exc
+    rootfile = container.find(f".//{qname(CONTAINER_NS, 'rootfile')}")
+    if rootfile is None or not rootfile.get("full-path"):
+        raise SystemExit("EPUB container has no package document rootfile")
+    return urllib.parse.unquote(rootfile.get("full-path", ""))
+
+
+def package_href_path(package_path: str, href: str) -> str:
+    """Resolve a package manifest href to an archive member path."""
+    parsed = urllib.parse.urlsplit(href)
+    if parsed.scheme or parsed.netloc:
+        raise SystemExit(f"External URL is not permitted for an EPUB manifest item: {href}")
+    return posixpath.normpath(
+        posixpath.join(
+            posixpath.dirname(package_path), urllib.parse.unquote(parsed.path)
+        )
+    )
+
+
+def image_href_path(document_path: str, href: str) -> tuple[str, urllib.parse.SplitResult]:
+    """Resolve an XHTML image href while retaining query/fragment components."""
+    parsed = urllib.parse.urlsplit(href)
+    if parsed.scheme or parsed.netloc:
+        return "", parsed
+    target = posixpath.normpath(
+        posixpath.join(
+            posixpath.dirname(document_path), urllib.parse.unquote(parsed.path)
+        )
+    )
+    return target, parsed
+
+
+def svg_dimension(value: str | None, asset_path: str, attribute: str) -> str:
+    """Return a CSS-compatible absolute SVG dimension without changing its size."""
+    if not value:
+        raise SystemExit(
+            f"SVG image has no intrinsic {attribute}: {asset_path}; refusing to guess its layout"
+        )
+    # The current TeX4ht/dvisvgm output uses physical point dimensions. Accept
+    # standard absolute SVG lengths for future toolchain changes as well.
+    match = re.fullmatch(
+        r"\s*([0-9]+(?:\.[0-9]+)?)(pt|px|pc|in|cm|mm|Q)?\s*", value
+    )
+    if not match:
+        raise SystemExit(
+            f"Unsupported SVG {attribute} {value!r} in {asset_path}; expected an absolute length"
+        )
+    number, unit = match.groups()
+    return f"{number}{unit or 'px'}"
+
+
+def rasterize_svg_assets(
+    archive: zipfile.ZipFile,
+    package_path: str,
+    trees: dict[str, ET.ElementTree],
+) -> tuple[
+    set[str],
+    dict[str, bytes],
+    dict[str, zipfile.ZipInfo],
+    dict[str, str],
+    ET.ElementTree,
+    int,
+]:
+    """Convert package SVG image assets to 4x PNGs for Kindle compatibility.
+
+    KDP's conversion troubleshooting guidance specifies JPEG/PNG input images,
+    while its image guidance notes that SVG tags can lead to conversion errors.
+    The book's SVGs are TeX4ht-generated math snippets referenced via ordinary
+    img elements. Rasterization retains their alt text and intrinsic point
+    dimensions while using a 4x output scale to keep the equations legible.
+    """
+    names = set(archive.namelist())
+    package_bytes = archive.read(package_path)
+    try:
+        package_tree = ET.ElementTree(ET.fromstring(package_bytes))
+    except ET.ParseError as exc:
+        raise SystemExit(f"Cannot parse EPUB package document {package_path}: {exc}") from exc
+
+    package_root = package_tree.getroot()
+    manifest = package_root.find(qname(OPF_NS, "manifest"))
+    if manifest is None:
+        raise SystemExit("EPUB package document has no manifest")
+
+    svg_items: dict[str, tuple[ET.Element, str]] = {}
+    for item in manifest.findall(qname(OPF_NS, "item")):
+        href = item.get("href", "")
+        media_type = item.get("media-type", "")
+        if media_type == "image/svg+xml" or href.lower().endswith(".svg"):
+            asset_path = package_href_path(package_path, href)
+            if asset_path not in names:
+                raise SystemExit(f"SVG manifest resource is missing from EPUB: {asset_path}")
+            new_path = posixpath.splitext(asset_path)[0] + ".png"
+            if new_path in names:
+                raise SystemExit(
+                    f"Cannot rasterize SVG because a PNG with the target name already exists: {new_path}"
+                )
+            svg_items[asset_path] = (item, new_path)
+
+    if not svg_items:
+        return set(), {}, {}, {}, package_tree, 0
+
+    converter = shutil.which("rsvg-convert")
+    if converter is None:
+        raise SystemExit(
+            "SVG assets were found, but rsvg-convert is unavailable. "
+            "Install the librsvg2-bin package in the EPUB build container."
+        )
+
+    png_assets: dict[str, bytes] = {}
+    svg_infos: dict[str, zipfile.ZipInfo] = {}
+    dimensions: dict[str, tuple[str, str]] = {}
+
+    with tempfile.TemporaryDirectory(prefix="kindle-svg-raster-") as temporary_dir:
+        temp_root = Path(temporary_dir)
+        for index, (svg_path, (_item, png_path)) in enumerate(svg_items.items()):
+            svg_bytes = archive.read(svg_path)
+            try:
+                svg_root = ET.fromstring(svg_bytes)
+            except ET.ParseError as exc:
+                raise SystemExit(f"Cannot parse SVG asset {svg_path}: {exc}") from exc
+            width = svg_dimension(svg_root.get("width"), svg_path, "width")
+            height = svg_dimension(svg_root.get("height"), svg_path, "height")
+            source_path = temp_root / f"asset-{index:04d}.svg"
+            output_path = temp_root / f"asset-{index:04d}.png"
+            source_path.write_bytes(svg_bytes)
+            result = subprocess.run(
+                [
+                    converter,
+                    "--format=png",
+                    "--zoom=4",
+                    f"--output={output_path}",
+                    str(source_path),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode != 0 or not output_path.is_file():
+                detail = (result.stderr or result.stdout or "unknown librsvg error").strip()
+                raise SystemExit(f"Could not rasterize {svg_path}: {detail}")
+            png_bytes = output_path.read_bytes()
+            if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise SystemExit(f"librsvg did not produce a valid PNG for {svg_path}")
+            png_assets[png_path] = png_bytes
+            svg_infos[svg_path] = archive.getinfo(svg_path)
+            dimensions[svg_path] = (width, height)
+            _item.set("href", posixpath.relpath(png_path, posixpath.dirname(package_path)))
+            _item.set("media-type", "image/png")
+
+    modified_documents: set[str] = set()
+    rewritten_references = 0
+    for document_path, tree in trees.items():
+        for element in tree.getroot().iter(qname(XHTML_NS, "img")):
+            source = element.get("src")
+            if not source:
+                continue
+            target_path, parsed = image_href_path(document_path, source)
+            if target_path not in svg_items:
+                if parsed.path.lower().endswith(".svg"):
+                    raise SystemExit(
+                        f"XHTML references an SVG not listed in the package manifest: "
+                        f"{document_path}: {source}"
+                    )
+                continue
+
+            _item, new_path = svg_items[target_path]
+            relative_path = posixpath.relpath(new_path, posixpath.dirname(document_path))
+            element.set("src", urllib.parse.urlunsplit(parsed._replace(path=relative_path)))
+            width, height = dimensions[target_path]
+            declarations = [
+                declaration.strip()
+                for declaration in (element.get("style") or "").split(";")
+                if declaration.strip()
+            ]
+            # Replace any pre-existing dimensions rather than accumulating
+            # conflicting declarations. All current TeX4ht SVG img elements
+            # have no inline style; this also keeps future builds deterministic.
+            declarations = [
+                declaration
+                for declaration in declarations
+                if not declaration.split(":", 1)[0].strip().lower()
+                in {"width", "height", "max-width"}
+            ]
+            declarations.extend(
+                [f"width: {width}", f"height: {height}", "max-width: 100%"]
+            )
+            element.set("style", "; ".join(declarations) + ";")
+            modified_documents.add(document_path)
+            rewritten_references += 1
+
+    # Any inline SVG or non-img SVG resource reference can still trigger
+    # Kindle conversion problems; fail rather than silently emitting one.
+    for document_path, tree in trees.items():
+        for element in tree.getroot().iter():
+            if element.tag == qname("http://www.w3.org/2000/svg", "svg"):
+                raise SystemExit(
+                    f"Inline SVG remains in XHTML after image normalization: {document_path}"
+                )
+            for attribute_name, attribute_value in element.attrib.items():
+                if attribute_name in {"href", "src"} and attribute_value.lower().split("#", 1)[0].endswith(".svg"):
+                    raise SystemExit(
+                        f"Unconverted SVG reference remains in {document_path}: {attribute_value}"
+                    )
+
+    if rewritten_references != len(svg_items):
+        raise SystemExit(
+            f"Expected one XHTML img reference per SVG resource, found "
+            f"{rewritten_references} references for {len(svg_items)} SVG resources"
+        )
+
+    replacement_paths = {old_path: new_path for old_path, (_item, new_path) in svg_items.items()}
+    return (
+        modified_documents,
+        png_assets,
+        svg_infos,
+        replacement_paths,
+        package_tree,
+        len(svg_items),
+    )
+
 def detach(tree: ET.ElementTree, element: ET.Element) -> None:
     parent = next(
         (candidate for candidate in tree.getroot().iter() if element in list(candidate)), None
@@ -187,6 +420,8 @@ def destination_footnotes_section(body: ET.Element) -> ET.Element:
 def serialize_document(tree: ET.ElementTree, original: bytes) -> bytes:
     """Serialize modified XHTML, preserving the simple HTML doctype if present."""
     doctype_match = re.search(rb"<!DOCTYPE\s+html(?:\s+[^>]*)?>", original[:2048], re.I)
+    ET.register_namespace("", XHTML_NS)
+    ET.register_namespace("epub", EPUB_NS)
     payload = ET.tostring(
         tree.getroot(), encoding="utf-8", xml_declaration=True, short_empty_elements=True
     )
@@ -208,6 +443,16 @@ def postprocess_epub(epub_path: Path) -> int:
         trees = {name: parse_document(data, name) for name, data in originals.items()}
         ids_by_doc = {name: element_ids(tree) for name, tree in trees.items()}
         modified_docs, normalized_table_floats = normalize_table_float_wrappers(trees)
+        opf_path = package_document_path(source)
+        (
+            image_modified_docs,
+            png_assets,
+            svg_infos,
+            svg_replacements,
+            package_tree,
+            rasterized_svg_count,
+        ) = rasterize_svg_assets(source, opf_path, trees)
+        modified_docs.update(image_modified_docs)
 
         # target id -> destination XHTML documents, preserving first-reference
         # order. A single note can safely be copied when multiple XHTML docs
@@ -285,8 +530,8 @@ def postprocess_epub(epub_path: Path) -> int:
                 ids_by_doc[destination_path][fragment] = note_copy
                 modified_docs.add(destination_path)
 
-        if not moves and not normalized_table_floats:
-            print("No cross-split footnotes or table-float wrappers required repair.")
+        if not moves and not normalized_table_floats and not rasterized_svg_count:
+            print("No cross-split footnotes, table-float wrappers, or SVG assets required repair.")
             return 0
 
         # Rebuild atomically. Preserve ZIP member order, compression method,
@@ -298,11 +543,31 @@ def postprocess_epub(epub_path: Path) -> int:
         try:
             with zipfile.ZipFile(temporary_path, "w") as target:
                 for info in source.infolist():
-                    data = (
-                        serialize_document(trees[info.filename], originals[info.filename])
-                        if info.filename in modified_docs
-                        else source.read(info.filename)
-                    )
+                    if info.filename in svg_infos:
+                        # Replace the SVG entry at its original archive position.
+                        png_path = svg_replacements[info.filename]
+                        png_info = zipfile.ZipInfo(png_path, date_time=info.date_time)
+                        png_info.compress_type = zipfile.ZIP_DEFLATED
+                        png_info.external_attr = info.external_attr
+                        png_info.create_system = info.create_system
+                        png_info.comment = info.comment
+                        png_info.extra = b""
+                        target.writestr(png_info, png_assets[png_path])
+                        continue
+                    if info.filename == opf_path:
+                        # Keep the package vocabulary as the default namespace,
+                        # matching the TeX4ht package document that KDP receives.
+                        ET.register_namespace("", OPF_NS)
+                        ET.register_namespace("dc", DC_NS)
+                        data = ET.tostring(
+                            package_tree.getroot(), encoding="utf-8", xml_declaration=True
+                        ) + b"\n"
+                        ET.register_namespace("", XHTML_NS)
+                        ET.register_namespace("epub", EPUB_NS)
+                    elif info.filename in modified_docs:
+                        data = serialize_document(trees[info.filename], originals[info.filename])
+                    else:
+                        data = source.read(info.filename)
                     target.writestr(info, data)
             with zipfile.ZipFile(temporary_path, "r") as check:
                 if not check.namelist() or check.namelist()[0] != "mimetype":
@@ -310,7 +575,12 @@ def postprocess_epub(epub_path: Path) -> int:
                 if check.getinfo("mimetype").compress_type != zipfile.ZIP_STORED:
                     raise SystemExit("Footnote post-processing compressed the mimetype item")
                 if check.testzip() is not None:
-                    raise SystemExit("Footnote post-processing produced an invalid ZIP")
+                    raise SystemExit("EPUB post-processing produced an invalid ZIP")
+                remaining_svg = [name for name in check.namelist() if name.lower().endswith(".svg")]
+                if remaining_svg:
+                    raise SystemExit(
+                        f"SVG resources remain after Kindle normalization: {remaining_svg[:10]}"
+                    )
             os.replace(temporary_path, epub_path)
         finally:
             if temporary_path.exists():
@@ -324,6 +594,11 @@ def postprocess_epub(epub_path: Path) -> int:
         print(
             f"Normalized {normalized_table_floats} TeX4ht table-float wrapper(s) "
             "to EPUB-safe div containers."
+        )
+    if rasterized_svg_count:
+        print(
+            f"Rasterized {rasterized_svg_count} SVG image asset(s) to 4x PNG "
+            "for Kindle compatibility; image alt text and intrinsic display sizes preserved."
         )
     return moves
 
