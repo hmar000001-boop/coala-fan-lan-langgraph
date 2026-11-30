@@ -80,8 +80,7 @@ def main() -> int:
             )
 
         # EPUB 3 identifies its navigation document by the manifest item's
-        # properties="nav" token. Its filename is implementation-defined; it
-        # is not required to end in nav.xhtml.
+        # properties="nav" token. Its filename is implementation-defined.
         manifest = opf.find("opf:manifest", ns)
         if manifest is None:
             raise SystemExit("EPUB package document has no manifest")
@@ -89,18 +88,120 @@ def main() -> int:
         for item in manifest.findall("opf:item", ns):
             if "nav" in item.attrib.get("properties", "").split():
                 href = item.attrib.get("href")
-                if not href:
-                    continue
-                nav_path = resolve_package_href(opf_path, href)
-                break
+                if href:
+                    nav_path = resolve_package_href(opf_path, href)
+                    break
         if nav_path is None:
             raise SystemExit('EPUB 3 navigation manifest item (properties="nav") was not found')
         if nav_path not in names:
             raise SystemExit(f"EPUB navigation document is missing: {nav_path}")
-        try:
-            nav_document = ET.fromstring(archive.read(nav_path))
-        except ET.ParseError as exc:
-            raise SystemExit(f"EPUB navigation document is not well-formed XHTML: {exc}") from exc
+
+        documents: dict[str, ET.Element] = {}
+        ids_by_document: dict[str, set[str]] = {}
+        for document_path in xhtml:
+            try:
+                document = ET.fromstring(archive.read(document_path))
+            except (KeyError, ET.ParseError) as exc:
+                raise SystemExit(
+                    f"EPUB content document is not well-formed XHTML: {document_path}: {exc}"
+                ) from exc
+            documents[document_path] = document
+
+            title = document.find(f".//{{{XHTML_NS}}}head/{{{XHTML_NS}}}title")
+            if title is None or not (title.text or "").strip():
+                raise SystemExit(f"EPUB XHTML document has an empty or missing title: {document_path}")
+
+            identifiers: set[str] = set()
+            parent_map = {
+                child: parent
+                for parent in document.iter()
+                for child in list(parent)
+            }
+            for element in document.iter():
+                identifier = element.attrib.get("id")
+                if identifier:
+                    if identifier in identifiers:
+                        raise SystemExit(
+                            f"Duplicate XHTML id {identifier!r} in {document_path}"
+                        )
+                    identifiers.add(identifier)
+                if element.tag == f"{{{XHTML_NS}}}figcaption":
+                    parent = parent_map.get(element)
+                    if parent is None or parent.tag != f"{{{XHTML_NS}}}figure":
+                        raise SystemExit(
+                            f"Orphan XHTML figcaption in {document_path}; expected a figure parent"
+                        )
+                if element.tag == f"{{{XHTML_NS}}}table":
+                    ancestor = parent_map.get(element)
+                    # Check all ancestors, rather than only the immediate
+                    # parent, because nested div/figure wrappers are valid.
+                    current = ancestor
+                    while current is not None:
+                        if current.tag == f"{{{XHTML_NS}}}p":
+                            raise SystemExit(
+                                f"XHTML table is nested inside a paragraph in {document_path}"
+                            )
+                        current = parent_map.get(current)
+            ids_by_document[document_path] = identifiers
+
+        # Validate footnote references specifically. TeX4ht can also emit
+        # glossary/index fragment links whose targets are represented by its
+        # glossary machinery rather than a same-document XHTML id; EPUBCheck
+        # remains authoritative for those non-footnote references.
+        for document_path, document in documents.items():
+            for element in document.iter():
+                if "noteref" not in element.attrib.get(f"{{{EPUB_NS}}}type", "").split():
+                    continue
+                href = element.attrib.get("href", "")
+                parsed = urllib.parse.urlsplit(href)
+                if parsed.scheme or parsed.netloc or not parsed.fragment:
+                    raise SystemExit(
+                        f"EPUB footnote reference has no local fragment target: {document_path}: {href}"
+                    )
+                target_document = (
+                    document_path
+                    if not parsed.path
+                    else posixpath.normpath(
+                        posixpath.join(
+                            posixpath.dirname(document_path),
+                            urllib.parse.unquote(parsed.path),
+                        )
+                    )
+                )
+                target_fragment = urllib.parse.unquote(parsed.fragment)
+                if target_document != document_path:
+                    raise SystemExit(
+                        f"EPUB footnote reference must resolve within its chapter: {document_path}: {href}"
+                    )
+                if target_fragment not in ids_by_document[document_path]:
+                    raise SystemExit(
+                        f"Unresolved EPUB footnote reference in {document_path}: {href}"
+                    )
+                target_element = next(
+                    (
+                        candidate
+                        for candidate in documents[document_path].iter()
+                        if candidate.attrib.get("id") == target_fragment
+                    ),
+                    None,
+                )
+                if (
+                    target_element is None
+                    or target_element.tag != f"{{{XHTML_NS}}}aside"
+                    or "footnote" not in target_element.attrib.get(f"{{{EPUB_NS}}}type", "").split()
+                ):
+                    raise SystemExit(
+                        f"EPUB noteref target is not an epub:type=footnote aside: {document_path}: {href}"
+                    )
+
+        nav_document = documents.get(nav_path)
+        if nav_document is None:
+            try:
+                nav_document = ET.fromstring(archive.read(nav_path))
+            except ET.ParseError as exc:
+                raise SystemExit(
+                    f"EPUB navigation document is not well-formed XHTML: {exc}"
+                ) from exc
         has_toc = any(
             "toc" in element.attrib.get(f"{{{EPUB_NS}}}type", "").split()
             for element in nav_document.iter(f"{{{XHTML_NS}}}nav")
@@ -112,7 +213,8 @@ def main() -> int:
 
     print(
         f"EPUB structural smoke checks passed: {len(xhtml)} XHTML documents, "
-        f"navigation present ({nav_path}), metadata present, ZIP integrity OK."
+        f"navigation present ({nav_path}), nonempty XHTML titles, footnote references, "
+        f"figure captions, metadata, and ZIP integrity OK."
     )
     return 0
 

@@ -1,0 +1,8 @@
+status,path,change
+Modified,.github/workflows/build-kindle-ebook.yml,"Keep Tidy/ZIP/Python available for package cleanup; document no XHTML -t pass"
+Modified,Tex/epub/epub.cfg,"Set root XHTML title; render listing captions in div wrappers"
+Modified,Tex/epub/epub.css,"Style listing wrappers and captions"
+Modified,scripts/build-kindle-epub.sh,"Omit -t XHTML Tidy mode in both TeX4ebook passes; relocate cross-split footnotes before copying EPUB"
+Added,scripts/postprocess-kindle-epub.py,"Move misplaced note asides into the XHTML documents containing their noterefs"
+Modified,scripts/validate-kindle-epub.py,"Validate titles, figure captions, table placement, and local footnote targets"
+Modified,KINDLE_EBOOK_EPUB_TOOLCHAIN_CLEAN_FIX_README.md,"Replace superseded Tidy-based Kindle EPUB build instructions"

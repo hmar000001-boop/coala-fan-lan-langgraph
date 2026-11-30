@@ -34,3 +34,9 @@ a { overflow-wrap: anywhere; }
   table { font-size: 0.82em; }
   pre { font-size: 0.8em; }
 }
+
+/* Reflowable code listings: valid flow containers, not HTML figure captions. */
+.code-listing { margin: 1.25em 0; break-inside: avoid; }
+.listing-caption { margin: 0.35em 0 0.65em; font-size: 0.9em; }
+.listing-caption .id { font-weight: bold; margin-right: 0.45em; }
+.listing-caption .content { font-style: normal; }

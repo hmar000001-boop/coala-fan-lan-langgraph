@@ -52,8 +52,9 @@ jobs:
         run: bash scripts/check-diagrams.sh
 
       - name: Generate source QR graphics and build EPUB 3
-        # Debian is intentional: the TeX Live container must also provide the
-        # system ZIP packager and HTML Tidy used by TeX4ebook.
+        # Debian is intentional: TeX4ebook uses ZIP for EPUB packaging and
+        # Tidy for the OPF/NCX package documents. The build script deliberately
+        # omits TeX4ebook's -t option so Tidy does not rewrite XHTML content.
         uses: xu-cheng/texlive-action@22c04326a5d855880f9d39bb955138bf11c6df80 # v3
         with:
           os: debian

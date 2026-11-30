@@ -12,16 +12,16 @@ rm -f "$EPUB" "$JOB.epub" "$JOB.bcf" "$JOB.bbl" "$JOB.run.xml" "$JOB.idx" "$JOB.
 rm -rf "$JOB-epub3" "$JOB-epub" "$JOB"-*.4ct "$JOB"-*.4tc
 
 run_tex4ebook() {
-  # Tidy is installed in the Debian TeX Live container and is used to clean
-  # the generated XHTML before EPUB3 packaging.
-  tex4ebook -t -x -f epub3 -c Tex/epub/epub.cfg -j "$JOB" "$@" Tex/main.tex
+  # Do not run HTML Tidy here. Its current HTML5 tag classification rewrites
+  # TeX4ht table/figure XHTML into structures rejected by EPUBCheck.
+  tex4ebook -x -f epub3 -c Tex/epub/epub.cfg -j "$JOB" "$@" Tex/main.tex
 }
 
 {
   echo "TeX4ebook version:"
   tex4ebook --version
   echo "Starting draft pass to create bibliography/glossary control files."
-  tex4ebook -t -m draft -x -f epub3 -c Tex/epub/epub.cfg -j "$JOB" Tex/main.tex
+  tex4ebook -m draft -x -f epub3 -c Tex/epub/epub.cfg -j "$JOB" Tex/main.tex
 
   if [[ -s "$JOB.bcf" ]]; then
     biber "$JOB"
@@ -45,6 +45,10 @@ run_tex4ebook() {
     find . -maxdepth 2 -type f \( -name '*.epub' -o -name '*.log' \) -print
     exit 1
   fi
+  # TeX4ht's chapter splitting can flush the last footnote of a chapter into
+  # the next XHTML document. Relocate those notes to their actual noteref page
+  # before validation and before the final artifact is copied.
+  python3 scripts/postprocess-kindle-epub.py "$JOB.epub"
   cp "$JOB.epub" "$EPUB"
   echo "Created $EPUB"
 } 2>&1 | tee "$LOG"
