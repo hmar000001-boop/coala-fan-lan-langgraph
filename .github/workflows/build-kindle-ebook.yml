@@ -1,3 +1,4 @@
+
 name: Build Kindle eBook (manual)
 
 on:
@@ -51,15 +52,19 @@ jobs:
       - name: Validate Mermaid sources and generated PNGs
         run: bash scripts/check-diagrams.sh
 
-      - name: Generate source QR graphics
-        run: bash scripts/generate-source-qrs.sh
-
       - name: Build EPUB 3 with TeX4ebook (XeLaTeX)
         uses: xu-cheng/texlive-action@f886de8159e5952a131848a5fa9c3196a2132b5d # v2
         with:
           scheme: full
           run: |
+            echo "Generating source QR graphics with XeLaTeX..."
+            xelatex --version
+            bash scripts/generate-source-qrs.sh
+
+            echo "Building Kindle EPUB 3..."
             bash scripts/build-kindle-epub.sh
+
+            echo "Validating generated EPUB..."
             python3 scripts/validate-kindle-epub.py Tex/Output/reliable-ai-agents.epub
 
       - name: Install Java for EPUBCheck
