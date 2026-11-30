@@ -1,0 +1,107 @@
+name: Build Kindle eBook (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_mermaid:
+        description: Render Mermaid diagrams before conversion
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kindle-ebook-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-epub:
+    name: Build and validate reflowable EPUB 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout selected branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Set up Node.js for Mermaid CLI
+        if: inputs.include_mermaid
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Install Mermaid browser fonts and utilities
+        if: inputs.include_mermaid
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends fonts-texgyre fontconfig
+          fc-cache --force
+          fc-match --format='%{family}\n' 'TeX Gyre Heros' | grep -F 'TeX Gyre Heros'
+
+      - name: Render Mermaid sources
+        if: inputs.include_mermaid
+        run: |
+          npm install --prefix tools/mermaid --no-audit --no-fund --no-progress
+          bash scripts/render-diagrams.sh
+
+      - name: Validate Mermaid sources and generated PNGs
+        run: bash scripts/check-diagrams.sh
+
+      - name: Generate source QR graphics
+        run: bash scripts/generate-source-qrs.sh
+
+      - name: Build EPUB 3 with TeX4ebook (XeLaTeX)
+        uses: xu-cheng/texlive-action@f886de8159e5952a131848a5fa9c3196a2132b5d # v2
+        with:
+          scheme: full
+          run: |
+            bash scripts/build-kindle-epub.sh
+            python3 scripts/validate-kindle-epub.py Tex/Output/reliable-ai-agents.epub
+
+      - name: Install Java for EPUBCheck
+        if: always() && hashFiles('Tex/Output/reliable-ai-agents.epub') != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends default-jre-headless unzip
+          java -version
+
+      - name: Validate EPUB 3 conformance with W3C EPUBCheck 5.4.0
+        if: always() && hashFiles('Tex/Output/reliable-ai-agents.epub') != ''
+        run: |
+          curl --fail --location --retry 3 \
+            https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip \
+            --output /tmp/epubcheck.zip
+          mkdir -p /tmp/epubcheck
+          unzip -q /tmp/epubcheck.zip -d /tmp/epubcheck
+          JAR="$(find /tmp/epubcheck -type f -name 'epubcheck.jar' -print -quit)"
+          test -n "$JAR"
+          java -jar "$JAR" Tex/Output/reliable-ai-agents.epub
+
+      - name: Upload EPUB artifact for Kindle Previewer review
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kindle-epub3-${{ github.run_id }}
+          path: |
+            Tex/Output/reliable-ai-agents.epub
+            Tex/Output/ebook-build.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload generated EPUB source files for diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kindle-epub-build-diagnostics-${{ github.run_id }}
+          path: |
+            reliable-ai-agents-ebook.log
+            reliable-ai-agents-ebook*.log
+            reliable-ai-agents-ebook*.bcf
+            reliable-ai-agents-ebook*.blg
+            Tex/Output/ebook-build.log
+          if-no-files-found: ignore
+          retention-days: 7
