@@ -59,9 +59,14 @@ jobs:
           if ($run.conclusion -ne 'success') {
             throw "Source build run $env:SOURCE_RUN_ID concluded '$($run.conclusion)'; a successful EPUB build is required."
           }
-          if ($run.path -notlike '.github/workflows/build-kindle-ebook.yml@*') {
-            throw "Run $env:SOURCE_RUN_ID came from unexpected workflow path '$($run.path)'."
+          $expectedWorkflowPath = '.github/workflows/build-kindle-ebook.yml'
+          $reportedWorkflowPath = [string]$run.path
+          # GitHub's API normally returns the plain path, but tolerate a ref suffix too.
+          $normalizedWorkflowPath = $reportedWorkflowPath -replace '@.*$', ''
+          if ($normalizedWorkflowPath -ne $expectedWorkflowPath) {
+            throw "Run $env:SOURCE_RUN_ID came from unexpected workflow path '$reportedWorkflowPath'. Expected '$expectedWorkflowPath'."
           }
+          Write-Host "Verified source workflow path: $normalizedWorkflowPath"
 
           Write-Host "Verified source workflow run: $($run.html_url)"
           Write-Host "Source branch: $($run.head_branch)"
