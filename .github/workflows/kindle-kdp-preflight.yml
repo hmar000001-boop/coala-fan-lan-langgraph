@@ -104,6 +104,150 @@ jobs:
           "epub_sha256=$hash" >> $env:GITHUB_OUTPUT
           "epub_bytes=$length" >> $env:GITHUB_OUTPUT
 
+
+      - name: Set up Python for EPUB compatibility normalization
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Normalize Kindle-incompatible entities in image alt text
+        id: sanitize_epub
+        shell: pwsh
+        env:
+          SOURCE_EPUB: ${{ steps.epub.outputs.epub_path }}
+          SOURCE_EPUB_SHA256: ${{ steps.epub.outputs.epub_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $destination = Join-Path $env:GITHUB_WORKSPACE 'kindle-input\reliable-ai-agents-kdp-safe.epub'
+          $scriptPath = Join-Path $env:RUNNER_TEMP 'sanitize-kindle-epub.py'
+
+          @'
+          import hashlib
+          import os
+          import re
+          import sys
+          import zipfile
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          source = Path(sys.argv[1])
+          destination = Path(sys.argv[2])
+          expected_source_hash = os.environ.get("SOURCE_EPUB_SHA256", "").upper()
+
+          if not source.is_file():
+              raise SystemExit(f"Source EPUB does not exist: {source}")
+          source_hash = hashlib.sha256(source.read_bytes()).hexdigest().upper()
+          if expected_source_hash and source_hash != expected_source_hash:
+              raise SystemExit(
+                  f"Source EPUB hash changed before normalization: "
+                  f"expected {expected_source_hash}, got {source_hash}"
+              )
+
+          image_tag_re = re.compile(r"<img\b[^>]*>", re.IGNORECASE | re.DOTALL)
+          alt_attribute_re = re.compile(
+              r"""(\balt\s*=\s*)(["'])(.*?)\2""",
+              re.IGNORECASE | re.DOTALL,
+          )
+          kindle_unsafe_entities_re = re.compile(
+              r"&gt;|&#0*62;|&#x0*0*3e;",
+              re.IGNORECASE,
+          )
+
+          modified_files = []
+          total_replacements = [0]
+          temporary = destination.with_suffix(destination.suffix + ".tmp")
+          destination.parent.mkdir(parents=True, exist_ok=True)
+
+          def normalize_image_tag(match):
+              tag = match.group(0)
+
+              def normalize_alt(match):
+                  old_alt = match.group(3)
+                  new_alt, count = kindle_unsafe_entities_re.subn(
+                      "greater than", old_alt
+                  )
+                  total_replacements[0] += count
+                  return (
+                      match.group(1)
+                      + match.group(2)
+                      + new_alt
+                      + match.group(2)
+                  )
+
+              updated_tag, _ = alt_attribute_re.subn(
+                  normalize_alt, tag, count=1
+              )
+              return updated_tag
+
+          try:
+              with zipfile.ZipFile(source, "r") as source_zip:
+                  entries = source_zip.infolist()
+                  if not entries or entries[0].filename != "mimetype":
+                      raise SystemExit("EPUB is invalid: mimetype is not the first ZIP entry.")
+                  if entries[0].compress_type != zipfile.ZIP_STORED:
+                      raise SystemExit("EPUB is invalid: mimetype must be stored without compression.")
+
+                  with zipfile.ZipFile(temporary, "w") as output_zip:
+                      output_zip.comment = source_zip.comment
+                      for entry in entries:
+                          payload = source_zip.read(entry.filename)
+                          if entry.filename.lower().endswith(".xhtml"):
+                              xhtml = payload.decode("utf-8")
+                              replacements_before = total_replacements[0]
+                              updated = image_tag_re.sub(normalize_image_tag, xhtml)
+                              if updated != xhtml:
+                                  ET.fromstring(updated.encode("utf-8"))
+                                  payload = updated.encode("utf-8")
+                                  modified_files.append(
+                                      (entry.filename, total_replacements[0] - replacements_before)
+                                  )
+                          output_zip.writestr(entry, payload)
+
+              with zipfile.ZipFile(temporary, "r") as check_zip:
+                  if check_zip.testzip() is not None:
+                      raise SystemExit("Normalized EPUB failed ZIP integrity validation.")
+                  if check_zip.namelist()[0] != "mimetype":
+                      raise SystemExit("Normalized EPUB no longer has mimetype as its first entry.")
+                  if check_zip.getinfo("mimetype").compress_type != zipfile.ZIP_STORED:
+                      raise SystemExit("Normalized EPUB mimetype entry is compressed.")
+
+                  for entry in check_zip.infolist():
+                      if entry.filename.lower().endswith(".xhtml"):
+                          xhtml = check_zip.read(entry.filename).decode("utf-8")
+                          ET.fromstring(xhtml)
+                          for image_tag in image_tag_re.finditer(xhtml):
+                              alt_match = alt_attribute_re.search(image_tag.group(0))
+                              if alt_match and kindle_unsafe_entities_re.search(alt_match.group(3)):
+                                  raise SystemExit(
+                                      f"Unsafe greater-than entity remains in image alt text: "
+                                      f"{entry.filename}"
+                                  )
+
+              temporary.replace(destination)
+              normalized_hash = hashlib.sha256(destination.read_bytes()).hexdigest().upper()
+              print(f"Source EPUB SHA-256: {source_hash}")
+              print(f"Normalized EPUB SHA-256: {normalized_hash}")
+              print(f"Image alt entity replacements: {total_replacements[0]}")
+              for name, count in modified_files:
+                  print(f"Updated {name}: {count} image alt entity replacement(s)")
+
+              github_output = os.environ.get("GITHUB_OUTPUT")
+              if github_output:
+                  with open(github_output, "a", encoding="utf-8", newline="\n") as output:
+                      output.write(f"epub_path={destination}\n")
+                      output.write(f"epub_sha256={normalized_hash}\n")
+                      output.write(f"alt_entity_replacements={total_replacements[0]}\n")
+          finally:
+              if temporary.exists():
+                  temporary.unlink()
+          '@ | Set-Content -LiteralPath $scriptPath -Encoding utf8
+
+          & python $scriptPath $env:SOURCE_EPUB $destination
+          if ($LASTEXITCODE -ne 0) {
+            throw "Kindle EPUB normalization failed with exit code $LASTEXITCODE."
+          }
+          Write-Host "KDP conversion will use the normalized EPUB: $destination"
+
       - name: Download and install Amazon Kindle Previewer 4
         id: install_previewer
         shell: pwsh
@@ -234,8 +378,10 @@ jobs:
         shell: pwsh
         env:
           PREVIEWER_EXE: ${{ steps.install_previewer.outputs.executable }}
-          EPUB_PATH: ${{ steps.epub.outputs.epub_path }}
-          EPUB_SHA256: ${{ steps.epub.outputs.epub_sha256 }}
+          EPUB_PATH: ${{ steps.sanitize_epub.outputs.epub_path }}
+          EPUB_SHA256: ${{ steps.sanitize_epub.outputs.epub_sha256 }}
+          SOURCE_EPUB_SHA256: ${{ steps.epub.outputs.epub_sha256 }}
+          ALT_ENTITY_REPLACEMENTS: ${{ steps.sanitize_epub.outputs.alt_entity_replacements }}
           PREVIEWER_VERSION: ${{ steps.install_previewer.outputs.product_version }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -256,7 +402,9 @@ jobs:
           )
 
           Write-Host "Amazon Kindle Previewer 4 version: $env:PREVIEWER_VERSION"
-          Write-Host "Input EPUB SHA-256: $env:EPUB_SHA256"
+          Write-Host "Original source EPUB SHA-256: $env:SOURCE_EPUB_SHA256"
+          Write-Host "Normalized conversion EPUB SHA-256: $env:EPUB_SHA256"
+          Write-Host "Image alt entity replacements: $env:ALT_ENTITY_REPLACEMENTS"
           Write-Host "Invoking: kindlepreviewer4 <EPUB> --convert --output <folder> --qualitychecks --locale en"
           $nativeOutput = & $env:PREVIEWER_EXE @arguments 2>&1
           $exitCode = $LASTEXITCODE
@@ -274,6 +422,30 @@ jobs:
             throw "Amazon Kindle Previewer 4 conversion failed with exit code $exitCode. Download the diagnostics artifact."
           }
 
+          # Previewer can still write a KPF while recording an internal MOBI
+          # parser error (for example E21018). Never publish that KPF as valid.
+          $conversionLogs = @($files | Where-Object {
+            $_.Name -match '(?i)_log\.csv$' -and $_.Name -notmatch '(?i)^Summary_Log\.csv$'
+          })
+          if ($conversionLogs.Count -eq 0) {
+            'kpf_present=false' >> $env:GITHUB_OUTPUT
+            throw 'Kindle Previewer did not produce its detailed conversion log; conversion cannot be approved.'
+          }
+          $previewerErrors = @()
+          foreach ($conversionLog in $conversionLogs) {
+            $records = @(Import-Csv -LiteralPath $conversionLog.FullName -Skip 2)
+            $previewerErrors += @($records | Where-Object { $_.Type -ieq 'Error' })
+          }
+          if ($previewerErrors.Count -gt 0) {
+            'kpf_present=false' >> $env:GITHUB_OUTPUT
+            Write-Host "Kindle Previewer reported $($previewerErrors.Count) conversion error(s):"
+            $previewerErrors | ForEach-Object {
+              Write-Host ("{0} | {1} | {2} | line {3}" -f $_.Type, $_.Description, $_.'Source File', $_.'Line Number')
+            }
+            throw "Kindle Previewer reported $($previewerErrors.Count) conversion error(s), even though it may have written a KPF. Do not upload this KPF."
+          }
+
+          Write-Host 'Detailed Kindle Previewer conversion log contains no Error entries.'
           $kpfFiles = @($files | Where-Object { $_.Extension -ieq '.kpf' -and $_.Length -gt 0 })
           if ($kpfFiles.Count -eq 0) {
             'kpf_present=false' >> $env:GITHUB_OUTPUT
@@ -296,7 +468,9 @@ jobs:
             '',
             'Upload reliable-ai-agents.kpf to KDP as the Kindle eBook manuscript.',
             "Source build run ID: $env:SOURCE_RUN_ID",
-            "Source EPUB SHA-256: $env:EPUB_SHA256",
+            "Original source EPUB SHA-256: $env:SOURCE_EPUB_SHA256",
+            "Normalized conversion EPUB SHA-256: $env:EPUB_SHA256",
+            "Image alt entity replacements: $env:ALT_ENTITY_REPLACEMENTS",
             "Kindle Previewer version: $env:PREVIEWER_VERSION",
             "KPF SHA-256: $kpfHash"
           ) | Set-Content -LiteralPath (Join-Path $delivery 'KDP-UPLOAD-INSTRUCTIONS.txt') -Encoding utf8
@@ -310,9 +484,12 @@ jobs:
             '',
             '- **Amazon conversion:** passed',
             '- **Enhanced Typesetting KPF:** generated',
+            '- **Detailed Previewer conversion log errors:** 0',
             "- **Source build run:** $env:SOURCE_RUN_ID",
             "- **Previewer version:** $env:PREVIEWER_VERSION",
-            "- **Source EPUB SHA-256:** $env:EPUB_SHA256",
+            "- **Original source EPUB SHA-256:** $env:SOURCE_EPUB_SHA256",
+            "- **Normalized conversion EPUB SHA-256:** $env:EPUB_SHA256",
+            "- **Image alt entity replacements:** $env:ALT_ENTITY_REPLACEMENTS",
             "- **KPF SHA-256:** $kpfHash",
             '- **Next step:** download `kdp-ready-kpf-*` and upload `reliable-ai-agents.kpf` to KDP.'
           ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
