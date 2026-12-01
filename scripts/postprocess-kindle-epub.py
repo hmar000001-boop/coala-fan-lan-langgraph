@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Normalize TeX4ht EPUB output without changing the book's text.
+"""Normalize TeX4ht EPUB output for EPUBCheck and Kindle conversion.
 
-TeX4ht can wrap table floats in a generic ``figure`` element that EPUBCheck
-rejects, and can flush a chapter's final footnote into the next split XHTML
-file. This post-processor converts only table-float wrappers to flow-content
-``div`` elements and relocates existing footnote asides to their noteref pages.
-It also rasterizes external TeX4ht SVG math images to high-resolution PNG for
-Kindle conversion compatibility while preserving image alt text and display size.
-It does not rewrite or renumber table content, footnote text, anchors, or links.
+The post-processor repairs TeX4ht table-float wrappers, moves HTML table
+captions into ordinary flow-content blocks before their tables, limits both
+EPUB 3 navigation and legacy NCX navigation to useful part/chapter levels,
+relocates cross-split footnotes to their referring pages, and rasterizes
+external TeX4ht SVG math images to high-resolution PNG. It preserves table
+values, caption text, footnote text, IDs, and content links.
 """
 from __future__ import annotations
 
@@ -30,6 +29,7 @@ EPUB_NS = "http://www.idpf.org/2007/ops"
 OPF_NS = "http://www.idpf.org/2007/opf"
 DC_NS = "http://purl.org/dc/elements/1.1/"
 CONTAINER_NS = "urn:oasis:names:tc:opendocument:xmlns:container"
+NCX_NS = "http://www.daisy.org/z3986/2005/ncx/"
 
 ET.register_namespace("", XHTML_NS)
 ET.register_namespace("epub", EPUB_NS)
@@ -150,6 +150,200 @@ def normalize_table_float_wrappers(
             converted += 1
     return modified, converted
 
+
+
+def normalize_table_captions(
+    trees: dict[str, ET.ElementTree],
+) -> tuple[set[str], int]:
+    """Move HTML table captions immediately before their tables.
+
+    Kindle conversion has a documented failure mode for HTML ``caption``
+    elements inside tables. TeX4ht emits these for longtables. Moving the same
+    caption node to the table's parent and changing it to a normal flow ``div``
+    preserves its text, inline markup, IDs, classes, and reading order.
+    """
+    modified: set[str] = set()
+    converted = 0
+    caption_tag = qname(XHTML_NS, "caption")
+    for document_path, tree in trees.items():
+        # Snapshot tables because moving captions changes the tree while it is
+        # being traversed. Only immediate table captions are meaningful here.
+        tables = list(tree.getroot().iter(qname(XHTML_NS, "table")))
+        for table in tables:
+            captions = [child for child in list(table) if child.tag == caption_tag]
+            if not captions:
+                continue
+            parent = next(
+                (candidate for candidate in tree.getroot().iter() if table in list(candidate)),
+                None,
+            )
+            if parent is None:
+                raise SystemExit(
+                    f"Cannot move an HTML table caption without a parent: {document_path}"
+                )
+            for caption in captions:
+                table.remove(caption)
+                caption.tag = qname(XHTML_NS, "div")
+                classes = caption.attrib.get("class", "").split()
+                if "caption" not in classes:
+                    classes.append("caption")
+                caption.set("class", " ".join(classes))
+                # Insert before the table, preserving all original caption
+                # content and anchors without retaining Kindle-unsupported
+                # table-caption semantics.
+                parent.insert(list(parent).index(table), caption)
+                converted += 1
+            modified.add(document_path)
+    return modified, converted
+
+
+def nav_list_depth(element: ET.Element, depth: int = 0) -> int:
+    """Return the maximum nested ol/ul depth below an XHTML navigation node."""
+    current = depth + 1 if element.tag in {
+        qname(XHTML_NS, "ol"), qname(XHTML_NS, "ul")
+    } else depth
+    return max(
+        [nav_list_depth(child, current) for child in list(element)] or [current]
+    )
+
+
+def prune_xhtml_toc_to_two_levels(
+    nav_document: ET.ElementTree, nav_path: str
+) -> tuple[bool, int]:
+    """Keep TOC part/chapter levels and remove deeper subsection nesting."""
+    toc_nodes = [
+        node
+        for node in nav_document.getroot().iter(qname(XHTML_NS, "nav"))
+        if "toc" in node.attrib.get(qname(EPUB_NS, "type"), "").split()
+    ]
+    if not toc_nodes:
+        raise SystemExit(
+            f'EPUB navigation document has no nav with epub:type="toc": {nav_path}'
+        )
+    removed_links = 0
+    changed = False
+
+    def prune_list(list_element: ET.Element, depth: int) -> None:
+        nonlocal removed_links, changed
+        for list_item in list(list_element):
+            if list_item.tag != qname(XHTML_NS, "li"):
+                continue
+            nested_lists = [
+                child for child in list(list_item)
+                if child.tag in {qname(XHTML_NS, "ol"), qname(XHTML_NS, "ul")}
+            ]
+            if depth >= 2:
+                for nested in nested_lists:
+                    removed_links += len(list(nested.iter(qname(XHTML_NS, "a"))))
+                    list_item.remove(nested)
+                    changed = True
+            else:
+                for nested in nested_lists:
+                    prune_list(nested, depth + 1)
+
+    for toc in toc_nodes:
+        for list_element in list(toc):
+            if list_element.tag in {qname(XHTML_NS, "ol"), qname(XHTML_NS, "ul")}:
+                prune_list(list_element, 1)
+        if nav_list_depth(toc) > 2:
+            raise SystemExit(
+                f"Could not reduce EPUB navigation to two levels: {nav_path}"
+            )
+    return changed, removed_links
+
+
+def find_ncx_path(package_path: str, package_tree: ET.ElementTree) -> str | None:
+    """Find the legacy NCX document referenced by the EPUB package manifest."""
+    manifest = package_tree.getroot().find(qname(OPF_NS, "manifest"))
+    if manifest is None:
+        return None
+    for item in manifest.findall(qname(OPF_NS, "item")):
+        if item.get("media-type") == "application/x-dtbncx+xml":
+            href = item.get("href")
+            if href:
+                return package_href_path(package_path, href)
+    return None
+
+
+def prune_ncx_to_two_levels(data: bytes, ncx_path: str) -> tuple[bytes, int]:
+    """Reduce NCX navigation to parts/books at level 1 and chapters at level 2."""
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise SystemExit(f"Cannot parse EPUB NCX {ncx_path}: {exc}") from exc
+    nav_map = root.find(f".//{qname(NCX_NS, 'navMap')}")
+    if nav_map is None:
+        raise SystemExit(f"EPUB NCX has no navMap: {ncx_path}")
+
+    removed_points = 0
+    nav_point_tag = qname(NCX_NS, "navPoint")
+    for level_one in list(nav_map):
+        if level_one.tag != nav_point_tag:
+            continue
+        for level_two in list(level_one):
+            if level_two.tag != nav_point_tag:
+                continue
+            for deeper in list(level_two):
+                if deeper.tag == nav_point_tag:
+                    removed_points += 1 + len(deeper.findall(f".//{nav_point_tag}"))
+                    level_two.remove(deeper)
+
+    retained = list(nav_map.iter(nav_point_tag))
+    for order, point in enumerate(retained, start=1):
+        point.set("playOrder", str(order))
+
+    actual_depth = 2 if any(
+        child.tag == nav_point_tag
+        for point in list(nav_map)
+        if point.tag == nav_point_tag
+        for child in list(point)
+    ) else (1 if retained else 0)
+    for meta in root.iter(qname(NCX_NS, "meta")):
+        if meta.get("name") == "dtb:depth":
+            meta.set("content", str(actual_depth))
+
+    ET.register_namespace("", NCX_NS)
+    result = ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
+    return result, removed_points
+
+
+def normalize_navigation(
+    archive: zipfile.ZipFile,
+    package_path: str,
+    package_tree: ET.ElementTree,
+    trees: dict[str, ET.ElementTree],
+) -> tuple[set[str], dict[str, bytes], int, int]:
+    """Normalize EPUB 3 nav and legacy NCX to Kindle's two-level TOC limit."""
+    manifest = package_tree.getroot().find(qname(OPF_NS, "manifest"))
+    nav_path = None
+    if manifest is not None:
+        for item in manifest.findall(qname(OPF_NS, "item")):
+            if "nav" in item.get("properties", "").split() and item.get("href"):
+                nav_path = package_href_path(package_path, item.get("href", ""))
+                break
+    if nav_path is None or nav_path not in trees:
+        raise SystemExit("EPUB 3 navigation document is missing from the content package")
+
+    nav_changed, removed_nav_links = prune_xhtml_toc_to_two_levels(
+        trees[nav_path], nav_path
+    )
+    modified_documents = {nav_path} if nav_changed else set()
+
+    replacements: dict[str, bytes] = {}
+    removed_ncx_points = 0
+    ncx_path = find_ncx_path(package_path, package_tree)
+    if ncx_path is not None:
+        try:
+            ncx_bytes = archive.read(ncx_path)
+        except KeyError as exc:
+            raise SystemExit(f"EPUB NCX document is missing: {ncx_path}") from exc
+        normalized_ncx, removed_ncx_points = prune_ncx_to_two_levels(
+            ncx_bytes, ncx_path
+        )
+        if removed_ncx_points or normalized_ncx != ncx_bytes:
+            replacements[ncx_path] = normalized_ncx
+
+    return modified_documents, replacements, removed_nav_links, removed_ncx_points
 
 
 def package_document_path(archive: zipfile.ZipFile) -> str:
@@ -453,6 +647,15 @@ def postprocess_epub(epub_path: Path) -> int:
             rasterized_svg_count,
         ) = rasterize_svg_assets(source, opf_path, trees)
         modified_docs.update(image_modified_docs)
+        caption_modified_docs, normalized_table_captions = normalize_table_captions(trees)
+        modified_docs.update(caption_modified_docs)
+        (
+            navigation_modified_docs,
+            navigation_replacements,
+            removed_nav_links,
+            removed_ncx_points,
+        ) = normalize_navigation(source, opf_path, package_tree, trees)
+        modified_docs.update(navigation_modified_docs)
 
         # target id -> destination XHTML documents, preserving first-reference
         # order. A single note can safely be copied when multiple XHTML docs
@@ -530,8 +733,16 @@ def postprocess_epub(epub_path: Path) -> int:
                 ids_by_doc[destination_path][fragment] = note_copy
                 modified_docs.add(destination_path)
 
-        if not moves and not normalized_table_floats and not rasterized_svg_count:
-            print("No cross-split footnotes, table-float wrappers, or SVG assets required repair.")
+        if not any((
+            moves,
+            normalized_table_floats,
+            normalized_table_captions,
+            rasterized_svg_count,
+            removed_nav_links,
+            removed_ncx_points,
+            navigation_replacements,
+        )):
+            print("No Kindle EPUB compatibility normalization was required.")
             return 0
 
         # Rebuild atomically. Preserve ZIP member order, compression method,
@@ -564,6 +775,8 @@ def postprocess_epub(epub_path: Path) -> int:
                         ) + b"\n"
                         ET.register_namespace("", XHTML_NS)
                         ET.register_namespace("epub", EPUB_NS)
+                    elif info.filename in navigation_replacements:
+                        data = navigation_replacements[info.filename]
                     elif info.filename in modified_docs:
                         data = serialize_document(trees[info.filename], originals[info.filename])
                     else:
@@ -594,6 +807,21 @@ def postprocess_epub(epub_path: Path) -> int:
         print(
             f"Normalized {normalized_table_floats} TeX4ht table-float wrapper(s) "
             "to EPUB-safe div containers."
+        )
+    if normalized_table_captions:
+        print(
+            f"Moved {normalized_table_captions} HTML table caption(s) into flow-content "
+            "blocks immediately before their tables."
+        )
+    if removed_nav_links:
+        print(
+            f"Reduced the EPUB 3 TOC to two levels, removing {removed_nav_links} "
+            "deep subsection link(s) while retaining part and chapter entries."
+        )
+    if removed_ncx_points:
+        print(
+            f"Reduced legacy NCX navigation to two levels, removing {removed_ncx_points} "
+            "deep subsection entry/entries while retaining part and chapter entries."
         )
     if rasterized_svg_count:
         print(

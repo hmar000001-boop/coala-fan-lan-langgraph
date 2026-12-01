@@ -58,3 +58,20 @@ a { overflow-wrap: anywhere; }
 .listing-caption { margin: 0.35em 0 0.65em; font-size: 0.9em; }
 .listing-caption .id { font-weight: bold; margin-right: 0.45em; }
 .listing-caption .content { font-style: normal; }
+
+/* Kindle conversion does not reliably rasterize HTML <caption> elements.
+   The EPUB post-processor moves these captions above the table as flow divs. */
+.longtable > .caption {
+  display: block;
+  margin: 0.35em 0 0.65em;
+  text-align: center;
+  text-indent: -2em;
+  margin-left: 3em;
+  margin-right: 1em;
+}
+
+.longtable > .caption .id {
+  font-weight: bold;
+  white-space: nowrap;
+  margin-right: 0.45em;
+}
