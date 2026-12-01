@@ -433,7 +433,14 @@ jobs:
           }
           $previewerErrors = @()
           foreach ($conversionLog in $conversionLogs) {
-            $records = @(Import-Csv -LiteralPath $conversionLog.FullName -Skip 2)
+            # Previewer CSV logs start with two explanatory rows; the third
+            # row contains the actual column headers. Import-Csv has no -Skip
+            # parameter, so skip the preamble before piping rows to ConvertFrom-Csv.
+            $csvLines = @(Get-Content -LiteralPath $conversionLog.FullName)
+            if ($csvLines.Count -lt 3) {
+              throw "Previewer conversion log '$($conversionLog.Name)' is missing its expected two-line preamble and CSV header."
+            }
+            $records = @($csvLines | Select-Object -Skip 2 | ConvertFrom-Csv)
             $previewerErrors += @($records | Where-Object { $_.Type -ieq 'Error' })
           }
           if ($previewerErrors.Count -gt 0) {
