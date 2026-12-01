@@ -65,6 +65,7 @@ jobs:
           if ($normalizedWorkflowPath -ne $expectedWorkflowPath) {
             throw "Run $env:SOURCE_RUN_ID came from unexpected workflow path '$reportedWorkflowPath'. Expected '$expectedWorkflowPath'."
           }
+          Write-Host "Verified source workflow path: $normalizedWorkflowPath"
 
           Write-Host "Verified source workflow run: $($run.html_url)"
           Write-Host "Source branch: $($run.head_branch)"
@@ -103,18 +104,36 @@ jobs:
           "epub_sha256=$hash" >> $env:GITHUB_OUTPUT
           "epub_bytes=$length" >> $env:GITHUB_OUTPUT
 
-      - name: Download and install the current Amazon Kindle Previewer 4
+      - name: Download and install Amazon Kindle Previewer 4
         id: install_previewer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
 
-          # Use the Previewer 4 installer. The legacy *Installer.exe URL is
-          # Previewer 3.107.0 and must not be used for this Previewer 4 job.
+          # Exact Kindle Previewer 4 installer URL and SHA-256 from the
+          # Microsoft WinGet manifest for Amazon.KindlePreviewer 4.0.1.
+          # The KPR4 path segment is required; the URL without it returns 403.
           $installer = Join-Path $env:RUNNER_TEMP 'KindlePreviewerSetup.exe'
-          $installerUrl = 'https://d2bzeorukaqrvt.cloudfront.net/KindlePreviewerSetup.exe'
+          $installerUrl = 'https://d2bzeorukaqrvt.cloudfront.net/KPR4/KindlePreviewerSetup.exe'
+          $expectedSha256 = '8DB9CDAF79DBF76BBAC286A0CF2A4B0262E80BA4B339BC6818E06F18A84475EC'
+
           Write-Host "Downloading Amazon Kindle Previewer 4 from $installerUrl"
-          Invoke-WebRequest -Uri $installerUrl -OutFile $installer
+          Invoke-WebRequest -Uri $installerUrl -OutFile $installer -ErrorAction Stop
+
+          if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
+            throw 'The Kindle Previewer 4 installer download did not create the expected file.'
+          }
+          $installerLength = (Get-Item -LiteralPath $installer).Length
+          if ($installerLength -lt 100MB) {
+            throw "The Kindle Previewer 4 installer is unexpectedly small ($installerLength bytes)."
+          }
+
+          $installerHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+          Write-Host "Installer size: $installerLength bytes"
+          Write-Host "Installer SHA-256: $installerHash"
+          if ($installerHash -ine $expectedSha256) {
+            throw "Kindle Previewer 4 installer checksum mismatch. Expected $expectedSha256 but received $installerHash."
+          }
 
           # Validate the Authenticode signature and Amazon publisher before execution.
           $signature = Get-AuthenticodeSignature -FilePath $installer
@@ -125,37 +144,27 @@ jobs:
           if ($signer -notmatch '(?i)Amazon') {
             throw "Unexpected Kindle Previewer installer publisher: '$signer'."
           }
-          $installerHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
-          $installerProductVersion = (Get-Item -LiteralPath $installer).VersionInfo.ProductVersion
           Write-Host "Installer Authenticode signature: $($signature.Status)"
           Write-Host "Installer publisher: $signer"
-          Write-Host "Installer product version: $installerProductVersion"
-          Write-Host "Installer SHA-256: $installerHash"
 
-          # Fail explicitly if the old Previewer 3.107.0 installer is ever returned.
-          if ($installerHash -ieq 'BF21C970F530B5C9BF3AC9EC02701F9442E8A24A96F8EB29A375AB1E771ACBFF') {
-            throw 'The download resolved to Kindle Previewer 3.107.0, not Previewer 4. The legacy installer URL must not be used.'
-          }
-          if ($installerProductVersion -and $installerProductVersion -notmatch '^\s*4(?:\.|$)') {
-            throw "Expected a Kindle Previewer 4 installer, but the installer reports version '$installerProductVersion'."
-          }
-
-          # Kindle Previewer 4 Windows installers use the NSIS silent switch.
+          # Kindle Previewer uses an NSIS installer; /S performs a silent install.
           $install = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
           if ($install.ExitCode -notin @(0, 3010)) {
-            throw "Kindle Previewer installation failed with exit code $($install.ExitCode)."
+            throw "Kindle Previewer 4 installation failed with exit code $($install.ExitCode)."
           }
           Write-Host "Installer exit code: $($install.ExitCode)"
 
-          # Amazon documents this default Previewer 4 install directory.
+          # Amazon documents this default directory for Previewer 4.
           $installRoot = Join-Path $env:LOCALAPPDATA 'Amazon\Kindle Previewer 4'
           $searchRoots = @(
             $installRoot,
             (Join-Path $env:LOCALAPPDATA 'Amazon'),
-            (Join-Path $env:APPDATA 'Amazon')
+            (Join-Path $env:APPDATA 'Amazon'),
+            (Join-Path $env:ProgramFiles 'Amazon')
           ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique
 
-          # Search briefly because the installer can finish before all files are visible.
+          # Allow the installer a short interval to finish writing its files,
+          # then search both the documented location and Amazon's nearby folders.
           $previewerPath = $null
           $searchDeadline = (Get-Date).AddSeconds(45)
           do {
@@ -181,8 +190,8 @@ jobs:
 
           if (-not $previewerPath) {
             Write-Host 'Kindle Previewer 4 installation diagnostics:'
-            Write-Host "Documented install root exists: $(Test-Path -LiteralPath $installRoot)"
-            foreach ($root in @($installRoot, (Join-Path $env:LOCALAPPDATA 'Amazon'), (Join-Path $env:APPDATA 'Amazon'))) {
+            Write-Host "Documented install root: $installRoot"
+            foreach ($root in @($installRoot, (Join-Path $env:LOCALAPPDATA 'Amazon'), (Join-Path $env:APPDATA 'Amazon'), (Join-Path $env:ProgramFiles 'Amazon'))) {
               Write-Host "Search root: $root"
               if (Test-Path -LiteralPath $root -PathType Container) {
                 Get-ChildItem -LiteralPath $root -Force -Recurse -File -ErrorAction SilentlyContinue |
@@ -191,10 +200,11 @@ jobs:
                 Write-Host 'Directory does not exist.'
               }
             }
-            throw 'The Previewer 4 installer completed, but kindlepreviewer4.exe was not found. The installation inventory is printed above.'
+            throw 'The verified Kindle Previewer 4 installer completed, but kindlepreviewer4.exe was not found. The installation inventory is printed above.'
           }
 
-          $version = (Get-Item -LiteralPath $previewerPath).VersionInfo.ProductVersion
+          $versionInfo = (Get-Item -LiteralPath $previewerPath).VersionInfo
+          $version = if ($versionInfo.ProductVersion) { $versionInfo.ProductVersion } else { $versionInfo.FileVersion }
           if (-not $version -or $version -notmatch '^\s*4(?:\.|$)') {
             throw "Expected the Kindle Previewer 4 CLI, but '$previewerPath' reports version '$version'."
           }
@@ -202,7 +212,6 @@ jobs:
           Write-Host "Kindle Previewer product version: $version"
           "executable=$previewerPath" >> $env:GITHUB_OUTPUT
           "product_version=$version" >> $env:GITHUB_OUTPUT
-
       - name: Convert EPUB with Amazon Kindle Previewer 4 CLI
         id: convert
         shell: pwsh
