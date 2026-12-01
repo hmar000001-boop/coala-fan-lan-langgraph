@@ -203,13 +203,30 @@ jobs:
             throw 'The verified Kindle Previewer 4 installer completed, but kindlepreviewer4.exe was not found. The installation inventory is printed above.'
           }
 
-          $versionInfo = (Get-Item -LiteralPath $previewerPath).VersionInfo
-          $version = if ($versionInfo.ProductVersion) { $versionInfo.ProductVersion } else { $versionInfo.FileVersion }
-          if (-not $version -or $version -notmatch '^\s*4(?:\.|$)') {
-            throw "Expected the Kindle Previewer 4 CLI, but '$previewerPath' reports version '$version'."
-          }
+          # Windows App Execution Aliases under Microsoft\WindowsApps are launch shims,
+          # not the real PE binary; their VersionInfo is empty. Validate the CLI by
+          # invoking the documented --help command and checking its supported flags.
+          $PSNativeCommandUseErrorActionPreference = $false
           Write-Host "Kindle Previewer CLI: $previewerPath"
-          Write-Host "Kindle Previewer product version: $version"
+          $helpOutput = @(& $previewerPath --help 2>&1)
+          $helpExitCode = $LASTEXITCODE
+          $helpText = ($helpOutput | Out-String).Trim()
+          Write-Host "Kindle Previewer CLI --help exit code: $helpExitCode"
+          if ($helpText) {
+            Write-Host 'Kindle Previewer CLI --help output:'
+            Write-Host $helpText
+          }
+          if ($helpExitCode -ne 0) {
+            throw "Kindle Previewer CLI --help failed with exit code $helpExitCode. The executable alias may be stale or the app may not be installed."
+          }
+          if ($helpText -notmatch '(?i)--convert' -or $helpText -notmatch '(?i)--qualitychecks') {
+            throw 'The resolved command did not advertise the Kindle Previewer 4 --convert and --qualitychecks CLI commands.'
+          }
+
+          # The downloaded installer is pinned by SHA-256 to the 4.0.1 package;
+          # the live CLI probe above verifies that its command interface is callable.
+          $version = '4.0.1 (pinned installer; CLI help verified)'
+          Write-Host "Kindle Previewer version source: $version"
           "executable=$previewerPath" >> $env:GITHUB_OUTPUT
           "product_version=$version" >> $env:GITHUB_OUTPUT
       - name: Convert EPUB with Amazon Kindle Previewer 4 CLI
